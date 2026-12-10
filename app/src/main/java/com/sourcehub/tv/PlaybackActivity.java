@@ -187,6 +187,8 @@ public class PlaybackActivity extends AppCompatActivity {
         // 先读 isLive：直播/点播决定是否构建控制坞
         Bundle b0 = getIntent().getExtras();
         isLive = b0 != null && b0.getBoolean("isLive", false);
+        EnhanceMetrics.reset();
+        EnhanceMetrics.setModule("off", "none");  // P2 AI 层当前禁用，接入时改为 superres/vulkan
         view = findViewById(R.id.player_view);
         titleView = findViewById(R.id.play_title);
         // 顶部片名应用左右安全留白，避免挖孔屏/圆角屏贴边裁切；过长时末尾省略
@@ -2827,6 +2829,10 @@ public class PlaybackActivity extends AppCompatActivity {
             // 画质增强：按设备档位/场景挂载基础降噪管线（直播轻量、点播可强）
             qualityCtrl = new QualityController(getApplicationContext(), player, isLive);
             qualityCtrl.apply();
+            // 埋点 L4：渲染通路在管线初始化时写一次（effects_gl=有降噪，surface_direct=直通）
+            int enhLevel = QualitySettings.effectiveDenoise(
+                    getApplicationContext(), isLive, 0);
+            EnhanceMetrics.setRenderPath(enhLevel > 0 ? "effects_gl" : "surface_direct");
             player.addListener(new Player.Listener() {
                 @Override public void onPlaybackStateChanged(int state) {
                     if (state == Player.STATE_READY) {
@@ -3028,6 +3034,7 @@ public class PlaybackActivity extends AppCompatActivity {
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        EnhanceMetrics.dump(isLive ? "live" : "vod");
         if (qualityCtrl != null) { qualityCtrl.release(); qualityCtrl = null; }
         if (player != null) { player.release(); player = null; }
         if (view != null) view.setPlayer(null);
