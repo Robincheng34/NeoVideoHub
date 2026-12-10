@@ -69,9 +69,14 @@ public class QualityActivity extends Activity {
 
         TvCodec.Device dev = TvCodec.detect(getApplicationContext());
         String chip = dev == null ? "" : (dev.chip == null ? "" : dev.chip);
-        String info = QualitySettings.capabilitySummary(this)
-                + (chip.isEmpty() ? "" : " · " + chip);
+        String info = QualitySettings.capabilitySummary(this) + " · " + TvDisplay.refreshSummary(this);
+        if (!chip.isEmpty()) info += " · " + chip;
+        String hdr = TvDisplay.hdrSummary(this);
+        if (!hdr.isEmpty()) info += " · " + hdr;
         TextView meta = text(info, C_FAINT, 13, false);
+        meta.setMaxLines(1);
+        meta.setSingleLine(true);
+        meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, -2);
         mlp.topMargin = dp(14);
         root.addView(meta, mlp);
@@ -102,9 +107,11 @@ public class QualityActivity extends Activity {
                 QualitySettings.aiMode(this),
                 idx -> QualitySettings.aiName(idx),
                 idx -> QualitySettings.setAiMode(this, idx));
-        String[] frames = tier == QualitySettings.TIER_MID
-                ? new String[]{"关闭", "60 帧"}
-                : new String[]{"关闭", "60 帧", "120 帧"};
+        // 插帧档位受屏幕刷新率约束：60Hz 屏隐藏 120 帧档位（无处显示）
+        boolean can120 = QualitySettings.TIER_HIGH == tier && TvDisplay.supports120Hz(this);
+        String[] frames = can120
+                ? new String[]{"关闭", "60 帧", "120 帧"}
+                : new String[]{"关闭", "60 帧"};
         addRow(group, "AI 插帧", "直播强制关闭 · P2 预览",
                 frames,
                 Math.min(QualitySettings.frame(this), frames.length - 1),
