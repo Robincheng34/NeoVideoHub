@@ -276,6 +276,17 @@ public final class TvCodec {
                     MediaCodecSelector.DEFAULT.getDecoderInfos(
                             mimeType, requiresSecureDecoder, requiresTunnelingDecoder);
             if (raw == null || raw.isEmpty()) return raw;
+            // 视频才做厂商硬解优先排序；音频必须交给系统默认顺序。
+            // 否则对 MP2(audio/mpeg-L2) 会把电视上声明支持但输出无声的坏硬解（如 c2.mtk.mpeg.decoder）
+            // 用「硬解+100 / 厂商名+40」顶到软解之前，导致「有画面没声音」。AAC 走默认顺序正常。
+            if (!isVideo(mimeType)) {
+                StringBuilder all = new StringBuilder();
+                for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo ci : raw) {
+                    all.append(ci.name).append(ci.hardwareAccelerated ? "[HW]" : "[SW]").append(",");
+                }
+                Api.debug(TAG + " select " + mimeType + " audio:default -> " + all);
+                return raw;
+            }
             Map<String, Integer> rank = preferredNames(mimeType);
             List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> sorted = new ArrayList<>(raw);
             sorted.sort((a, b) -> score(b, rank) - score(a, rank));

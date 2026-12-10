@@ -22,7 +22,7 @@ import java.util.function.IntFunction;
 
 /**
  * 画质增强设置面板：TV DPAD 自管焦点。
- * 基础降噪即时生效；AI 修复与插帧为 P2 预留档位。
+ * 基础降噪、系统能力提示与设置跳转真实生效；AI 修复与插帧为 P2 预留档位。
  */
 public class QualityActivity extends Activity {
     private static final int C_BG = 0xFF000000;
@@ -122,11 +122,14 @@ public class QualityActivity extends Activity {
 
     private void buildSystemSection(LinearLayout root) {
         LinearLayout group = group(root, "系统");
-        addRow(group, "MEMC 冲突提示", "检测到电视双重画质增强时提醒关闭",
-                new String[]{"关闭", "开启"},
-                QualitySettings.memcTip(this) ? 1 : 0,
-                idx -> idx == 1 ? "开启" : "关闭",
-                idx -> QualitySettings.setMemcTip(this, idx == 1));
+        addActionRow(group, "系统 MEMC 说明", "手动查看双重画质增强的处理建议",
+                () -> MemcConflictGuide.show(this));
+        addInfoRow(group, "本机画质能力", TvVendorFeatures.qualitySummary(this));
+        addInfoRow(group, "本机音频能力", AudioInfo.summary(this));
+        addActionRow(group, "系统画质设置", "MEMC / 运动补偿 / HDR / 图像模式",
+                () -> VendorSettings.openPictureSettings(this));
+        addActionRow(group, "系统声音设置", "输出设备 / 环绕声 / 音频直通",
+                () -> VendorSettings.openSoundSettings(this));
     }
 
     private LinearLayout group(LinearLayout parent, String name) {
@@ -149,6 +152,64 @@ public class QualityActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(DP_ROW_H));
         lp.bottomMargin = dp(10);
         g.addView(row.mView, lp);
+    }
+
+    private void addInfoRow(LinearLayout g, String name, String value) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(24), dp(8), dp(24), dp(8));
+        row.setBackground(rounded(C_GROUP, dpF(DP_ROW_R)));
+        row.setFocusable(false);
+        row.setClickable(false);
+        LinearLeft info = new LinearLeft(this);
+        info.addLine(name, C_TITLE, 20, true);
+        info.addLine(value, C_SUB, 14, false);
+        row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
+        g.addView(row, rowParams());
+    }
+
+    private void addActionRow(LinearLayout g, String name, String desc, Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(24), dp(8), dp(24), dp(8));
+        GradientDrawable bg = rounded(C_GROUP, dpF(DP_ROW_R));
+        row.setBackground(bg);
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setDefaultFocusHighlightEnabled(false);
+        LinearLeft info = new LinearLeft(this);
+        info.addLine(name, C_TITLE, 20, true);
+        info.addLine(desc, C_SUB, 14, false);
+        row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(text("›", C_FAINT, 26, false));
+        row.setOnFocusChangeListener((v, focused) -> styleFocus(row, bg, null, focused));
+        row.setOnClickListener(v -> action.run());
+        row.setOnKeyListener((v, code, ev) -> {
+            if (ev.getAction() != KeyEvent.ACTION_DOWN) return false;
+            boolean open = code == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == KeyEvent.KEYCODE_ENTER;
+            if (!open) return false;
+            action.run();
+            return true;
+        });
+        g.addView(row, rowParams());
+    }
+
+    private LinearLayout.LayoutParams rowParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(DP_ROW_H));
+        lp.bottomMargin = dp(10);
+        return lp;
+    }
+
+    private void styleFocus(View row, GradientDrawable bg, TextView value, boolean focused) {
+        bg.setColor(focused ? C_FOCUS : C_GROUP);
+        if (value != null) value.setTextColor(focused ? C_ACCENT : C_SUB);
+        float scale = focused ? 1.02f : 1f;
+        row.animate().scaleX(scale).scaleY(scale).setDuration(180)
+                .setInterpolator(EASE).start();
     }
 
     /** 一行设置：标题说明 + 当前值，左右键切换档位 */
@@ -202,11 +263,7 @@ public class QualityActivity extends Activity {
         }
 
         private void onFocus(boolean focused, View row) {
-            mRowBg.setColor(focused ? C_FOCUS : C_GROUP);
-            mValue.setTextColor(focused ? C_ACCENT : C_SUB);
-            float scale = focused ? 1.02f : 1f;
-            row.animate().scaleX(scale).scaleY(scale).setDuration(180)
-                    .setInterpolator(EASE).start();
+            styleFocus(row, mRowBg, mValue, focused);
         }
 
         void step(int d) {

@@ -90,6 +90,9 @@ public class PlaybackActivity extends AppCompatActivity {
     private final java.util.Set<String> failedChannels =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private long lastSourceSwitchTs;  // 换源节流：避免错误风暴下 300ms 内反复重建播放器
+    /** 本次会话因「无声音轨」跳过的源 URL，避免换一圈回来无限循环 */
+    private final java.util.Set<String> silentSkippedUrls =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private long lastBackTs;      // 返回键双击退出计时（手机触屏）
     private StringBuilder numberBuffer = new StringBuilder();  // 直播数字键选台缓冲
     private long numberTs;        // 数字键最后输入时间
@@ -2086,26 +2089,66 @@ public class PlaybackActivity extends AppCompatActivity {
                 .start();
     };
 
-    /** 诊断：打印所有音频轨（MIME/语言/声道/选中态），用于排查「有画面没声音」 */
-    private void dumpAudioTracks(androidx.media3.common.Tracks tracks) {
-        if (tracks == null) return;
+    /**
+     * 本机（VIDAA/MT9655）ARC 透传全关，MP2(audio/mpeg-L2) 只有 c2.mtk.mpeg.decoder 一个坏硬解，
+     * 播放时 AudioTrack 0 active → 有画面没声音。其它编码（AAC/MP3）正常。
+     * 这里检测选中音轨落在本机「无声编码」黑名单时，自动换到同频道的下一个源（用户回报换源后有声）。
+     */
+    private static final java.util.Set<String> SILENT_AUDIO_CODECS =
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                    "audio/mpeg-L2"   // MP2：本机唯一硬解无声，已实测确认
+            ));
+
+    private void inspectAudioTracks(androidx.media3.common.Tracks tracks) {
+        if (tracks == null || !isLive) return;
         StringBuilder sb = new StringBuilder("audio tracks[");
-        int n = 0;
+        boolean selectedSilent = false;
         for (androidx.media3.common.Tracks.Group g : tracks.getGroups()) {
             if (g.getType() != androidx.media3.common.C.TRACK_TYPE_AUDIO) continue;
             for (int i = 0; i < g.length; i++) {
                 androidx.media3.common.Format f = g.getTrackFormat(i);
+                boolean sel = g.isTrackSelected(i);
+                String sample = f.sampleMimeType == null ? "" : f.sampleMimeType;
                 sb.append("{mime=").append(f.codecs == null ? "?" : f.codecs)
-                        .append(" sample=").append(f.sampleMimeType == null ? "?" : f.sampleMimeType)
-                        .append(" lang=").append(f.language == null ? "?" : f.language)
+                        .append(" sample=").append(sample)
                         .append(" ch=").append(f.channelCount)
-                        .append(" sel=").append(g.isTrackSelected(i))
-                        .append("}");
-                n++;
+                        .append(" sel=").append(sel).append("}");
+                if (sel && SILENT_AUDIO_CODECS.contains(sample)) selectedSilent = true;
             }
         }
-        sb.append("] ch=").append(vodName).append(" url=").append(currentUrl);
+        sb.append("] ch=").append(vodName).append(" url=").append(currentUrl)
+                .append(" silent=").append(selectedSilent);
         Api.debug(sb.toString());
+        if (selectedSilent) onSilentAudioSourceDetected();
+    }
+
+    /** 检测到无声编码源：本次会话跳过它，自动换到下一个源（避免死循环/误杀正在播放源） */
+    private void onSilentAudioSourceDetected() {
+        String url = currentUrl;
+        if (url == null) return;
+        if (!silentSkippedUrls.add(url)) return;   // 已跳过过的源，不再处理（防换圈死循环）
+        Api.debug("silent audio source skipped: " + url);
+        showVodOsd("该线路无声音，自动换线…", 1500);
+        ui.postDelayed(() -> {
+            if (isFinishing() || isDestroyed() || !isLive) return;
+            switchSourceSkippingSilent();
+        }, 400);
+    }
+
+    /** 换源：循环到下一个「未在本次会话因无声跳过」的源；全跳过则放弃 */
+    private void switchSourceSkippingSilent() {
+        if (liveChannel == null || liveChannel.urls == null || liveChannel.urls.isEmpty()) return;
+        int n = liveChannel.urls.size();
+        for (int step = 1; step <= n; step++) {
+            int next = (liveUrlIndex + step) % n;
+            String url = liveChannel.urls.get(next);
+            if (silentSkippedUrls.contains(url)) continue;
+            liveUrlIndex = next;
+            LiveSource.setPlayingUrl(url);
+            Api.debug("silent-skip switch to " + url);
+            initPlayer(url, "直播");
+            return;
+        }
     }
 
     /** 切台 OSD：屏幕下方居中显示频道名，3 秒后淡出 */
@@ -2943,7 +2986,7 @@ public class PlaybackActivity extends AppCompatActivity {
                 }
                 @Override public void onTracksChanged(androidx.media3.common.Tracks tracks) {
                     applyCodecDecision(tracks);
-                    dumpAudioTracks(tracks);
+                    inspectAudioTracks(tracks);
                 }
             });
             // 每 5 秒记录一次进度

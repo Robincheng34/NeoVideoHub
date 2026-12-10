@@ -10,7 +10,6 @@ import android.content.SharedPreferences;
  *   基础降噪 denoise: 0关 1轻 2中 3强
  *   AI画质修复 aiMode: 0关 1智能 2强力（仅高端设备可见）
  *   AI插帧 frame: 0关 1=60帧 2=120帧（仅中高端设备可见）
- *   MEMC提示 memcTip: 是否提示关闭电视系统画质增强
  *
  * 设计：所有 getter 都经过 deviceTier() 和场景过滤，低端机强制关闭 AI 层，
  * 直播场景默认只开基础降噪，避免照搬方案里的高负载翻车点。
@@ -23,7 +22,6 @@ public final class QualitySettings {
     private static final String K_DENOISE_VOD = "denoise_vod";
     private static final String K_AI = "ai_mode";
     private static final String K_FRAME = "frame";
-    private static final String K_MEMC = "memc_tip";
 
     /** 设备档位：0低端 1中端 2高端 */
     public static final int TIER_LOW = 0, TIER_MID = 1, TIER_HIGH = 2;
@@ -154,15 +152,6 @@ public final class QualitySettings {
     public static int effectiveFrame(Context ctx, boolean live) {
         if (live) return 0;
         return frame(ctx);
-    }
-
-    // ===== MEMC 冲突提示 =====
-    public static boolean memcTip(Context ctx) {
-        return p(ctx).getBoolean(K_MEMC, true);
-    }
-
-    public static void setMemcTip(Context ctx, boolean on) {
-        p(ctx).edit().putBoolean(K_MEMC, on).apply();
     }
 
     /** 是否存在任何生效的增强（用于决定要不要挂 Effect 管线，零开销直通） */

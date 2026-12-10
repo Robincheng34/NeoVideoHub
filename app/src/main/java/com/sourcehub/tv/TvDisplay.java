@@ -38,11 +38,11 @@ public final class TvDisplay {
         } catch (Throwable ignored) {
             // 标准 API 失败不影响厂商 prop 兜底
         }
-        float vendor = parseMaxFromModes(sysProp("ro.his.tv.frame_rate_mode"));
+        float vendor = parseMaxFromModes(SystemProps.get("ro.his.tv.frame_rate_mode"));
         if (vendor > max) max = vendor;
-        float nativeRate = parseRateFromResolution(sysProp("ro.vt.highest_native_refresh_rate"));
+        float nativeRate = parseRateFromResolution(SystemProps.get("ro.vt.highest_native_refresh_rate"));
         if (nativeRate > max) max = nativeRate;
-        if ("1".equals(sysProp("ro.his.tv.screen.is120HZ")) && max < 120f) max = 120f;
+        if ("1".equals(SystemProps.get("ro.his.tv.screen.is120HZ")) && max < 120f) max = 120f;
         if (max <= 0f) max = 60f;
         sCachedMax = max;
         return max;
@@ -72,18 +72,6 @@ public final class TvDisplay {
             return Float.parseFloat(parts[parts.length - 1]);
         } catch (NumberFormatException e) {
             return 0f;
-        }
-    }
-
-    /** 只读系统属性，反射 SystemProperties.get；任何失败返回空串 */
-    private static String sysProp(String key) {
-        try {
-            Class<?> clz = Class.forName("android.os.SystemProperties");
-            java.lang.reflect.Method m = clz.getMethod("get", String.class);
-            Object v = m.invoke(null, key);
-            return v == null ? "" : v.toString();
-        } catch (Throwable t) {
-            return "";
         }
     }
 
