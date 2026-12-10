@@ -143,10 +143,15 @@ public class MainActivity extends FragmentActivity {
             int rc = AiSuperRes.init(getApplicationContext());
             Api.debug("P2SELF init rc=" + rc + " ready=" + AiSuperRes.isReady());
             if (rc != 0) return;
-            Bitmap src = Bitmap.createBitmap(320, 180, Bitmap.Config.ARGB_8888);
-            for (int i = 0; i < 5; i++) {
+            int w = extraInt("p2w", 320);
+            int h = extraInt("p2h", 180);
+            int n = extraInt("p2n", 5);
+            int mode = extraInt("p2mode", 0);
+            Api.debug("P2SELF cfg w=" + w + " h=" + h + " n=" + n + " mode=" + mode);
+            Bitmap src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            for (int i = 0; i < n; i++) {
                 long t = System.currentTimeMillis();
-                Bitmap out = AiSuperRes.superRes(src, modeFromExtra(i));
+                Bitmap out = AiSuperRes.superRes(src, mode);
                 Api.debug("P2SELF run" + i + " ms=" + (System.currentTimeMillis() - t)
                         + " native=" + AiSuperRes.lastCostMs()
                         + " out=" + (out == null ? "null" : out.getWidth() + "x" + out.getHeight()));
@@ -157,9 +162,8 @@ public class MainActivity extends FragmentActivity {
         }, "p2-selftest").start();
     }
 
-    private int modeFromExtra(int fallback) {
-        if (getIntent() == null) return fallback;
-        return getIntent().getIntExtra("p2mode", fallback % 3);
+    private int extraInt(String key, int def) {
+        return getIntent() == null ? def : getIntent().getIntExtra(key, def);
     }
 
     private int tabIndex = 0;

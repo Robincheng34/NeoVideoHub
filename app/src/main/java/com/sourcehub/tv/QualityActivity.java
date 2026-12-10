@@ -94,7 +94,9 @@ public class QualityActivity extends Activity {
 
     private void buildAiSection(LinearLayout root) {
         int tier = QualitySettings.deviceTier(this);
-        if (tier == QualitySettings.TIER_LOW) {
+        // 用 aiCapable 而非仅看档位：MT9655/mt5877 等 ncnn-Vulkan 不兼容芯片虽判为高端，
+        // 但实测 load_model 会挂死，必须隐藏入口（含运行时守卫的永久关闭状态）。
+        if (!QualitySettings.aiCapable(this)) {
             TextView note = text("当前设备不支持 AI 增强，已自动隐藏", C_FAINT, 14, false);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
             lp.topMargin = dp(24);

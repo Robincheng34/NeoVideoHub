@@ -46,6 +46,7 @@ import com.sourcehub.tv.glass.GlassControl;
 /** 全屏播放：只取蓝光/最高清晰度；播完自动下一集。 */
 public class PlaybackActivity extends AppCompatActivity {
     private static final String TAG = "Playback";
+    private static final java.util.regex.Pattern P_CHANNEL_DIGITS = java.util.regex.Pattern.compile("\\d+");
     private ExoPlayer player;
     private PlayerView view;
     private TextView titleView;
@@ -1455,7 +1456,7 @@ public class PlaybackActivity extends AppCompatActivity {
         String target = String.valueOf(n);
         for (LiveSource.Channel c : all) {
             String name = c.name == null ? "" : c.name;
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d+").matcher(name);
+            java.util.regex.Matcher m = P_CHANNEL_DIGITS.matcher(name);
             while (m.find()) {
                 if (m.group().equals(target)) return c;
             }

@@ -74,9 +74,11 @@ public final class QualitySettings {
         return ctx.getPackageManager().hasSystemFeature("android.hardware.vulkan.compute");
     }
 
-    /** 设备是否具备运行 ncnn AI 层的最低门槛：高端档 + Vulkan 1.0+。
-     *  P2 评分面板/设置面板可据此决定 AI 超分与插帧入口是否展示。 */
+    /** 设备是否具备运行 ncnn AI 层的最低门槛：高端档 + Vulkan 1.0+ + 未被运行时守卫关闭。
+     *  MT9655/mt5877 等芯片 ncnn-Vulkan 在 load_model 阶段挂死（实测），
+     *  由 AiRuntimeGuard 黑名单拦截，避免用户开启后卡死。 */
     public static boolean aiCapable(Context ctx) {
+        if (!AiRuntimeGuard.canUseAiSuperRes(ctx)) return false;
         return deviceTier(ctx) == TIER_HIGH && vulkanVersion(ctx) >= 0x00400000;
     }
 
