@@ -1,0 +1,16 @@
+# Gradle / AGP 构建产物
+build/
+.gradle/
+**/build/
+**/.cxx/
+**/.externalNativeBuild/
+captures/
+
+# 本地机器相关
+local.properties
+*.iml
+.idea/
+
+# 系统文件
+.DS_Store
+Thumbs.db

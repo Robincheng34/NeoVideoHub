@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 居中液态玻璃圆角方框（落在 66dp 安全区内） -->
+    <path
+        android:pathData="M39,26 L69,26 Q82,26 82,39 L82,69 Q82,82 69,82 L39,82 Q26,82 26,69 L26,39 Q26,26 39,26 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.6"
+        android:fillColor="#00000000" />
+    <!-- 中心圆角播放三角 -->
+    <path
+        android:pathData="M45.5,41.5 Q45.5,38.2 48.4,39.8 L67.8,51.2 Q70.6,52.8 70.6,54 Q70.6,55.2 67.8,56.8 L48.4,68.2 Q45.5,69.8 45.5,66.5 Z"
+        android:fillColor="#FFFFFFFF" />
+    <!-- 右上角星点 -->
+    <path
+        android:pathData="M71.5,34.5 A2.2,2.2 0 1,0 71.5,38.9 A2.2,2.2 0 1,0 71.5,34.5 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>
