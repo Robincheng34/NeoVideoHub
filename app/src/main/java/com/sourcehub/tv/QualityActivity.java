@@ -107,7 +107,8 @@ public class QualityActivity extends Activity {
                 QualitySettings.aiMode(this),
                 idx -> QualitySettings.aiName(idx),
                 idx -> QualitySettings.setAiMode(this, idx));
-        // 插帧档位受屏幕刷新率约束：60Hz 屏隐藏 120 帧档位（无处显示）
+        // 插帧档位受屏幕刷新率约束：仅真 60Hz 屏隐藏 120 帧档位。
+        // VIDAA 极速模式(240Hz)经 TvDisplay 读厂商 prop 识别，此处 can120 为 true。
         boolean can120 = QualitySettings.TIER_HIGH == tier && TvDisplay.supports120Hz(this);
         String[] frames = can120
                 ? new String[]{"关闭", "60 帧", "120 帧"}

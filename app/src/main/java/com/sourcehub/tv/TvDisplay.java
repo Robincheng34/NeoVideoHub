@@ -2,42 +2,99 @@ package com.sourcehub.tv;
 
 import android.content.Context;
 import android.hardware.display.DisplayManager;
-import android.os.Build;
 import android.view.Display;
 import android.view.Display.HdrCapabilities;
 
 /**
  * TV 显示能力探测：刷新率上限 + HDR 格式。
  *
- * 用途（选 A 后的 TV 适配落地）：
- *   1. 插帧档位上限受屏幕物理刷新率约束——60Hz 屏开 120 帧插帧无意义，必须在 UI 隐藏；
- *   2. 画质页展示真实 HDR 能力（HDR10/HLG/DV），而非笼统写"支持"。
+ * 刷新率来源（取最大值，互补而非互斥）：
+ *   1. 标准 Display.getSupportedModes()——通用设备；
+ *   2. ro.his.tv.frame_rate_mode——海信/VIDAA 极速模式档位，如 "144|165|180|240|288|330"；
+ *      该机型高刷走私有 HAL，标准 API 只报 60Hz，必须读 prop 才不漏判。
+ *   3. ro.vt.highest_native_refresh_rate——4K 原生上限，如 "3840_2160_180"；
+ *   4. ro.his.tv.screen.is120HZ=1——保底 120Hz 面板。
  *
- * 纯系统查询，零开销、零推理，全设备可用。
+ * HDR 走标准 Display.getHdrCapabilities()。
+ * 纯系统查询 + 只读 prop，零推理开销，全设备可用；读不到一律安全回退 60Hz。
  */
 public final class TvDisplay {
     private TvDisplay() {}
 
-    /** 屏幕最大刷新率（fps），取不到返回 60 */
+    private static Float sCachedMax;
+
+    /** 屏幕最大刷新率（fps），全部来源取最大值，取不到回退 60 */
     public static float maxRefreshRate(Context ctx) {
+        if (sCachedMax != null) return sCachedMax;
+        float max = 0f;
         try {
             DisplayManager dm = (DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
-            if (dm == null) return 60f;
-            Display d = dm.getDisplay(Display.DEFAULT_DISPLAY);
-            if (d == null) return 60f;
-            float max = 0f;
-            for (android.view.Display.Mode m : d.getSupportedModes()) {
-                if (m.getRefreshRate() > max) max = m.getRefreshRate();
+            Display d = dm == null ? null : dm.getDisplay(Display.DEFAULT_DISPLAY);
+            if (d != null) {
+                for (Display.Mode m : d.getSupportedModes()) {
+                    if (m.getRefreshRate() > max) max = m.getRefreshRate();
+                }
             }
-            return max > 0 ? max : d.getRefreshRate();
-        } catch (Throwable t) {
-            return 60f;
+        } catch (Throwable ignored) {
+            // 标准 API 失败不影响厂商 prop 兜底
+        }
+        float vendor = parseMaxFromModes(sysProp("ro.his.tv.frame_rate_mode"));
+        if (vendor > max) max = vendor;
+        float nativeRate = parseRateFromResolution(sysProp("ro.vt.highest_native_refresh_rate"));
+        if (nativeRate > max) max = nativeRate;
+        if ("1".equals(sysProp("ro.his.tv.screen.is120HZ")) && max < 120f) max = 120f;
+        if (max <= 0f) max = 60f;
+        sCachedMax = max;
+        return max;
+    }
+
+    /** 解析 "144|165|180|240|288|330" 这类档位串，取最大值；无有效值返回 0 */
+    static float parseMaxFromModes(String s) {
+        if (s == null || s.isEmpty()) return 0f;
+        float max = 0f;
+        for (String part : s.split("\\|")) {
+            try {
+                float v = Float.parseFloat(part.trim());
+                if (v > max) max = v;
+            } catch (NumberFormatException ignored) {
+                // 跳过非法档位
+            }
+        }
+        return max;
+    }
+
+    /** 解析 "3840_2160_180" 这类分辨率_刷新率串，取末段刷新率；无有效值返回 0 */
+    static float parseRateFromResolution(String s) {
+        if (s == null || s.isEmpty()) return 0f;
+        String[] parts = s.trim().split("_");
+        if (parts.length == 0) return 0f;
+        try {
+            return Float.parseFloat(parts[parts.length - 1]);
+        } catch (NumberFormatException e) {
+            return 0f;
         }
     }
 
-    /** 是否支持 120Hz（插帧 120 档位的前提） */
+    /** 只读系统属性，反射 SystemProperties.get；任何失败返回空串 */
+    private static String sysProp(String key) {
+        try {
+            Class<?> clz = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method m = clz.getMethod("get", String.class);
+            Object v = m.invoke(null, key);
+            return v == null ? "" : v.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 是否支持 100Hz 以上（插帧 120 档位的前提） */
     public static boolean supports120Hz(Context ctx) {
         return maxRefreshRate(ctx) >= 100f;
+    }
+
+    /** 是否存在极速/高刷模式（>60Hz） */
+    public static boolean hasTurboMode(Context ctx) {
+        return maxRefreshRate(ctx) > 60f;
     }
 
     /** HDR 能力摘要，如 "HDR10 / HLG / DV · 500nit"；不支持返回空串 */
@@ -75,8 +132,9 @@ public final class TvDisplay {
         }
     }
 
-    /** 刷新率摘要，如 "60Hz" */
+    /** 刷新率摘要，如 "330Hz 极速" 或 "60Hz" */
     public static String refreshSummary(Context ctx) {
-        return Math.round(maxRefreshRate(ctx)) + "Hz";
+        int r = Math.round(maxRefreshRate(ctx));
+        return hasTurboMode(ctx) ? r + "Hz 极速" : r + "Hz";
     }
 }

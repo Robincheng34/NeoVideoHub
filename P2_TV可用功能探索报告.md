@@ -11,11 +11,11 @@
 | 方向 | 结论 | 依据 |
 |---|---|---|
 | AI 超分（ncnn-Vulkan） | ❌ 不可用 | load_model() 挂死，驱动 bug |
-| AI 插帧 120 帧 | ❌ 无意义 | **屏幕物理只有 60Hz**，120 帧输出无处显示（新发现） |
-| AI 插帧 60 帧 | ⚠️ 本轮不做 | 依赖 ncnn 推理，同驱动根因；且 60Hz 屏插帧收益有限 |
+| AI 插帧 120 帧 | ⚠️ 屏幕支持但本轮不做 | **屏幕支持 240Hz 极速模式**（见修正说明），120 帧有显示环境；但依赖 ncnn 推理，同驱动根因不可用 |
+| AI 插帧 60 帧 | ⚠️ 本轮不做 | 依赖 ncnn 推理，同驱动根因 |
 | GLSL 降噪（P0/P1） | ✅ 保留 | 已在 TV 验证通过，零推理开销 |
 | HDR 能力展示 | ✅ 已落地 | 实测支持 HDR10/HDR10+/HLG/DV，峰值 500nit |
-| 刷新率感知 | ✅ 已落地 | 插帧档位受物理刷新率约束，60Hz 屏隐藏 120 帧 |
+| 刷新率感知 | ✅ 已落地（已修正） | 读厂商 prop 识别 240Hz 极速模式，仅真 60Hz 屏隐藏 120 帧 |
 | NNAPI/APU 推理 | 🔮 长期可选 | HAL 存在（`neuralnetworks_hal_service_shim_mtk` pid 610），但需模型转 TFLite+int8，不在本轮 |
 | 系统 AI PQ（tv-mtktvaipq） | ❌ 第三方不可调用 | MTK 私有 HAL，无公开 API，仅系统应用可用 |
 
@@ -23,15 +23,28 @@
 
 ## 二、TV 硬件能力实测（adb 证据）
 
-### 显示
+### 显示（⚠️ 已修正：初版结论有误）
 ```
+【标准 Android API —— 只报 60Hz，是厂商 HAL 屏蔽后的假象】
 DisplayDeviceInfo: 1920x1080, renderFrameRate 60.0,
-  supportedModes [{fps=60.000004, alternativeRefreshRates=[],
-  supportedHdrTypes=[1,2,3,4]}]
+  supportedModes [{fps=60.000004, alternativeRefreshRates=[], ...}]
+
+【厂商私有 prop —— 才是真实能力】
+[ro.his.frame_rate_mode.support]: [1]
+[ro.his.tv.screen.is120HZ]: [1]
+[ro.his.tv.frame_rate_mode]: [144|165|180|240|288|330]
+[ro.vt.highest_native_refresh_rate]: [3840_2160_180]
+[ro.his.tv.VRR.support]: [1]   [ro.his.tv.FREESYNC.support]: [6]
 HdrCapabilities: HDR10/HDR10+/HLG/DV, maxLuminance=500.0nit
 ```
-- **关键**：`alternativeRefreshRates=[]` → 单一 60Hz 模式，无 120Hz。
-- 这从硬件层面判了 120 帧插帧"死刑"——即使 ncnn 能跑，120fps 也无法显示。
+- **修正说明**：初版仅凭 `alternativeRefreshRates=[]` 判断"物理只有 60Hz"，**这是错的**。
+  VIDAA/海信高刷走**私有 HAL**，标准 `Display.getSupportedModes()` 被锁在 60Hz；
+  真实能力在 vendor prop 里——`frame_rate_mode` 明确列出 144/165/180/**240**/288/330 极速模式，
+  且 `is120HZ=1`（120Hz 物理面板）、4K 原生 180Hz。用户反馈"TV 有 240Hz 极速模式"属实。
+- **影响**：120 帧插帧并非"无处显示"，屏幕具备显示环境；但 AI 插帧仍因 ncnn-Vulkan 驱动根因
+  不可用（选 A），所以结论从"❌ 无意义"改为"⚠️ 屏幕支持但本轮不做"。
+- `TvDisplay.maxRefreshRate()` 已修正为三层来源取最大值（标准 API + 厂商极速档位 + 4K 原生），
+  真机验证设备行正确显示 `330Hz 极速`。
 
 ### AI / 画质 HAL
 ```
@@ -56,16 +69,19 @@ AUDIO_FORMAT_AC3 / E_AC3 / E_AC3_JOC / DTS / DTS_HD   (杜比/DTS 硬解)
 
 ## 三、本轮落地的功能（提交见 git）
 
-### 1. 刷新率感知（新 `TvDisplay.java`）
-- `maxRefreshRate()` / `supports120Hz()`：读 `Display.getSupportedModes()`，取物理刷新率上限。
-- `QualitySettings.frame()`：60Hz 屏强制把 120 帧档位降到 60 帧。
-- `QualityActivity`：60Hz 屏插帧选项数组只显示「关闭/60帧」，隐藏 120 帧。
-- 意义：从硬件事实层面避免"开了没用"的假功能，与埋点文档"插帧上限受屏幕刷新率约束"一致。
+### 1. 刷新率感知（新 `TvDisplay.java`，已修正高刷漏判）
+- `maxRefreshRate()`：三层来源取最大值——标准 `getSupportedModes()` + `ro.his.tv.frame_rate_mode`
+  极速档位 + `ro.vt.highest_native_refresh_rate` 4K 原生 + `is120HZ` 保底。反射只读 prop，零开销、失败回退 60Hz。
+- `supports120Hz()`：`maxRefreshRate >= 100`。修正后 VIDAA 识别为 240Hz+ 极速模式，`can120=true`，
+  不再被误判成 60Hz 而砍掉 120 帧档位。
+- `QualitySettings.frame()` / `QualityActivity`：仅真 60Hz 屏才隐藏 120 帧档位。
+- 意义：避免"高刷屏被误判成 60Hz、功能被错误砍掉"，与埋点文档"插帧上限受屏幕刷新率约束"一致。
+- 单测：13 passed（档位串取最大 / 4K_刷新率解析 / 空串非法值回退）。
 
 ### 2. HDR 能力展示（新 `TvDisplay.hdrSummary()`）
 - 读 `Display.getHdrCapabilities()`，展示真实支持的格式（HDR10/HDR10+/HLG/DV）+ 峰值亮度。
-- 画质页设备信息行现显示：
-  `高端 · Vulkan 1.1 · 60Hz · VIDAA 画质引擎 / MT9655 · HDR10 / HDR10+ / HLG / DV · 500nit`
+- 画质页设备信息行现显示（真机验证）：
+  `高端 · Vulkan 1.1 · 330Hz 极速 · VIDAA 画质引擎 / MT9655 · HDR10 / HDR10+ / HLG / DV · 500nit`
 - 意义：把电视的真实画质能力透明展示给用户，而非笼统的"支持 HDR"。
 
 ### 3. 全页面焦点遮挡修复（`Ui.java`）
@@ -94,7 +110,8 @@ AUDIO_FORMAT_AC3 / E_AC3 / E_AC3_JOC / DTS / DTS_HD   (杜比/DTS 硬解)
 ## 五、验证证据
 
 - `shelf_small.png`：首页焦点卡片放大 1.06，左右边缘完整（焦点遮挡修复）
-- `di2_small.png`：画质页设备信息行完整展示 60Hz + 4 种 HDR + 500nit
+- `di2_small.png`：画质页设备信息行完整展示（初版 60Hz，修正后见 `hz_small.png`）
+- `hz_small.png`：修正后设备行显示 `330Hz 极速` + 4 种 HDR + 500nit，识别出厂商极速模式
 - `v_small.png`：画质页底部两行字已删除
-- 单测：AiGuardLogic 17 passed、EnhanceMetrics 6 passed
+- 单测：AiGuardLogic 17 passed、EnhanceMetrics 6 passed、TvDisplay 13 passed
 - 编译：BUILD SUCCESSFUL

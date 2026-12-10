@@ -139,7 +139,8 @@ public final class QualitySettings {
         int tier = deviceTier(ctx);
         if (tier == TIER_LOW) return 0;
         int v = p(ctx).getInt(K_FRAME, 0);        // 默认关
-        // 插帧上限受屏幕物理刷新率约束：60Hz 屏开 120 帧无意义（输出无处显示）
+        // 插帧上限受屏幕刷新率约束：仅真 60Hz 屏把 120 帧降到 60。
+        // 注意 VIDAA/海信高刷走私有 HAL，标准 API 只报 60，须靠 TvDisplay 读 prop 才能识别极速模式。
         if (!TvDisplay.supports120Hz(ctx) && v > 1) v = 1;
         if (tier == TIER_MID && v > 1) return 1;  // 中端机封顶 60 帧
         return v;
