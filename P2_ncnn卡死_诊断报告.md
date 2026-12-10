@@ -122,8 +122,19 @@ GPU 可用（稳态 39–133ms/帧 @ 64×36），但同样距实时预算有距�
 ## 九、证据文件
 
 - `p2_debug/ai_diag.log` 抓取脚本产物：GPU init 卡点
+- `p2_debug/quality_ai_hidden.png`：TV 真机验证 AI 入口已隐藏（设备行显示 MT9655 / Vulkan 1.1）
 - 尺寸阶梯实测数据：本报告第三节
-- 诊断分支 `p2/ncnn-hang-diagnosis`：所有打点代码可追溯
+- 诊断分支 `p2/ncnn-hang-diagnosis`，提交 `156567e`（诊断+兜底）、`54db43d`（埋点最小闭环）
+
+## 九.5 埋点最小闭环（落地于提交 54db43d）
+
+按《TV 端播放统计与埋点体系设计方案》评审后的裁剪结果，本轮只落地能直接服务于当前卡点的 L4 部分，不铺 36 个事件：
+
+- `EnhanceMetrics.java`：按 `enhance_perf` 口径采集 render_path / module / engine / infer_ms_p50·p95 / skip_frames / degrade_reason，纯内存聚合 + P50/P95，`dump()` 输出到 `debug.log` 的 `[ENH-PERF]`；单帧路径只做 nanoTime 与整形累加，无 IO / 无 JSON（符合文档 0.1、10.3 原则）。
+- 接入 `PlaybackActivity` 生命周期：进入播放页 reset + setModule，管线初始化写一次 render_path，onDestroy dump。
+- 未做：远端上报、Room 落盘、L0~L6 全事件、服务端 5 张表——当前为纯本地自查场景，无服务端，且 P2 AI 层已禁用无推理数据可采。待 P2 换路线且确定服务端后再铺。
+
+分位数口径单测 6 passed（空列表返回 -1、P50/P95 边界）。
 
 ## 十、待清理（交付前）
 
