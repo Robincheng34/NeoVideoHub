@@ -2086,6 +2086,28 @@ public class PlaybackActivity extends AppCompatActivity {
                 .start();
     };
 
+    /** 诊断：打印所有音频轨（MIME/语言/声道/选中态），用于排查「有画面没声音」 */
+    private void dumpAudioTracks(androidx.media3.common.Tracks tracks) {
+        if (tracks == null) return;
+        StringBuilder sb = new StringBuilder("audio tracks[");
+        int n = 0;
+        for (androidx.media3.common.Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != androidx.media3.common.C.TRACK_TYPE_AUDIO) continue;
+            for (int i = 0; i < g.length; i++) {
+                androidx.media3.common.Format f = g.getTrackFormat(i);
+                sb.append("{mime=").append(f.codecs == null ? "?" : f.codecs)
+                        .append(" sample=").append(f.sampleMimeType == null ? "?" : f.sampleMimeType)
+                        .append(" lang=").append(f.language == null ? "?" : f.language)
+                        .append(" ch=").append(f.channelCount)
+                        .append(" sel=").append(g.isTrackSelected(i))
+                        .append("}");
+                n++;
+            }
+        }
+        sb.append("] ch=").append(vodName).append(" url=").append(currentUrl);
+        Api.debug(sb.toString());
+    }
+
     /** 切台 OSD：屏幕下方居中显示频道名，3 秒后淡出 */
     private void buildChannelOsd() {
         channelOsd = new TextView(this);
@@ -2921,6 +2943,7 @@ public class PlaybackActivity extends AppCompatActivity {
                 }
                 @Override public void onTracksChanged(androidx.media3.common.Tracks tracks) {
                     applyCodecDecision(tracks);
+                    dumpAudioTracks(tracks);
                 }
             });
             // 每 5 秒记录一次进度

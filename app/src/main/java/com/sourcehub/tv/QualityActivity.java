@@ -56,7 +56,6 @@ public class QualityActivity extends Activity {
         buildBasicSection(root);
         buildAiSection(root);
         buildSystemSection(root);
-        buildFooter(root);
         scroll.addView(root, new ScrollView.LayoutParams(-1, -2));
         return scroll;
     }
@@ -96,13 +95,7 @@ public class QualityActivity extends Activity {
         int tier = QualitySettings.deviceTier(this);
         // 用 aiCapable 而非仅看档位：MT9655/mt5877 等 ncnn-Vulkan 不兼容芯片虽判为高端，
         // 但实测 load_model 会挂死，必须隐藏入口（含运行时守卫的永久关闭状态）。
-        if (!QualitySettings.aiCapable(this)) {
-            TextView note = text("当前设备不支持 AI 增强，已自动隐藏", C_FAINT, 14, false);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.topMargin = dp(24);
-            root.addView(note, lp);
-            return;
-        }
+        if (!QualitySettings.aiCapable(this)) return;
         LinearLayout group = group(root, "AI 增强");
         addRow(group, "AI 画质修复", "Real-CUGAN 轻量超分 · P2 预览",
                 new String[]{"关闭", "智能", "强力"},
@@ -126,14 +119,6 @@ public class QualityActivity extends Activity {
                 QualitySettings.memcTip(this) ? 1 : 0,
                 idx -> idx == 1 ? "开启" : "关闭",
                 idx -> QualitySettings.setMemcTip(this, idx == 1));
-    }
-
-    private void buildFooter(LinearLayout root) {
-        TextView hint = text("◀ ▶  调整档位        返回  保存退出", C_FAINT, 13, false);
-        hint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(32);
-        root.addView(hint, lp);
     }
 
     private LinearLayout group(LinearLayout parent, String name) {

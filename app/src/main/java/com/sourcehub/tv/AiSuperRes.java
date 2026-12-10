@@ -22,14 +22,8 @@ public final class AiSuperRes {
             "up2x-denoise3x.param", "up2x-denoise3x.bin"
     };
     private static boolean sLoaded;
-    private static boolean sForceCpu;
 
     private AiSuperRes() {}
-
-    /** 自检用：强制 CPU 推理，绕过 Vulkan 兼容性问题 */
-    public static void forceCpuForTest() {
-        sForceCpu = true;
-    }
 
     /** 初始化：加载 so + 解压模型 + native 加载，返回 0 成功 */
     public static int init(Context ctx) {
@@ -46,7 +40,7 @@ public final class AiSuperRes {
         File dir = extractModels(ctx);
         if (dir == null) return -2;
         int rc = nativeInit(dir.getAbsolutePath(),
-                (!sForceCpu && QualitySettings.vulkanCompute(ctx)) ? 0 : -1);
+                QualitySettings.vulkanCompute(ctx) ? 0 : -1);
         Api.debug("AiSuperRes init rc=" + rc + " dir=" + dir.getAbsolutePath());
         return rc;
     }

@@ -114,9 +114,6 @@ public class MainActivity extends FragmentActivity {
         Ui.setup(this);
         Api.appContext = getApplicationContext();
         Api.debug("app start (tvOS)");
-        if (getIntent() != null && getIntent().hasExtra("p2selftest")) {
-            runP2SelfTest();
-        }
         // 启动即后台预载直播频道列表：进直播秒开（避免点开直播再等 14 秒拉源合并）
         new Thread(() -> LiveSource.load(), "live-prefetch").start();
 
@@ -132,38 +129,6 @@ public class MainActivity extends FragmentActivity {
         tabShell.postDelayed(() -> {
             if (tabShell != null) tabShell.requestFocus();
         }, 700);
-    }
-
-    /** P2 自检：验证 so 加载、模型解压、超分推理与耗时（仅 intent extra 触发） */
-    private void runP2SelfTest() {
-        new Thread(() -> {
-            if (getIntent() != null && getIntent().hasExtra("p2cpu")) {
-                AiSuperRes.forceCpuForTest();
-            }
-            int rc = AiSuperRes.init(getApplicationContext());
-            Api.debug("P2SELF init rc=" + rc + " ready=" + AiSuperRes.isReady());
-            if (rc != 0) return;
-            int w = extraInt("p2w", 320);
-            int h = extraInt("p2h", 180);
-            int n = extraInt("p2n", 5);
-            int mode = extraInt("p2mode", 0);
-            Api.debug("P2SELF cfg w=" + w + " h=" + h + " n=" + n + " mode=" + mode);
-            Bitmap src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            for (int i = 0; i < n; i++) {
-                long t = System.currentTimeMillis();
-                Bitmap out = AiSuperRes.superRes(src, mode);
-                Api.debug("P2SELF run" + i + " ms=" + (System.currentTimeMillis() - t)
-                        + " native=" + AiSuperRes.lastCostMs()
-                        + " out=" + (out == null ? "null" : out.getWidth() + "x" + out.getHeight()));
-                if (out != null) out.recycle();
-            }
-            src.recycle();
-            Api.debug("P2SELF DONE");
-        }, "p2-selftest").start();
-    }
-
-    private int extraInt(String key, int def) {
-        return getIntent() == null ? def : getIntent().getIntExtra(key, def);
     }
 
     private int tabIndex = 0;
