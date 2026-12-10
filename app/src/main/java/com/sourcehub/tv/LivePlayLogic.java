@@ -45,6 +45,55 @@ public final class LivePlayLogic {
     }
 
     /**
+     * URL 是否 HLS（m3u8）流。实测组播 rtp/udp 是卡顿主因，HLS 稳定得多。
+     * 判断前去掉 query，避免参数里的 m3u8 字样误判。
+     */
+    public static boolean isHlsSource(String url) {
+        if (url == null) return false;
+        String u = url.toLowerCase(java.util.Locale.ROOT);
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        return u.contains(".m3u8");
+    }
+
+    /**
+     * 选源下标：用户主动记忆的活源优先（尊重手动选择）；否则优先 HLS 活源；
+     * 无活 HLS 退回任意活源；全死则返回记忆源下标或 0。
+     *
+     * @param picked 记忆的源 URL，可为空
+     * @param urls 频道源列表（通常已按画质降序）
+     * @param isDead 死链判定
+     * @return 应选的源下标
+     */
+    public static int pickSourceIndex(String picked, List<String> urls,
+                                      Predicate<String> isDead, Predicate<String> isPreferred) {
+        if (urls == null || urls.isEmpty()) return 0;
+        int n = urls.size();
+        // 1) 用户主动记忆源且未死：最高优先级，尊重手动选择
+        if (picked != null) {
+            for (int i = 0; i < n; i++) {
+                if (picked.equals(urls.get(i))) {
+                    if (!isDead.test(urls.get(i))) return i;
+                    break;   // 记忆源已死，走优选逻辑
+                }
+            }
+        }
+        // 2) 首选协议（HLS）里的第一个活源（urls 已按画质降序，故为最高画质 HLS）
+        for (int i = 0; i < n; i++) {
+            if (isPreferred.test(urls.get(i)) && !isDead.test(urls.get(i))) return i;
+        }
+        // 3) 退回任意活源
+        for (int i = 0; i < n; i++) {
+            if (!isDead.test(urls.get(i))) return i;
+        }
+        // 4) 全死：返回记忆源下标或 0，交给上层换源/换台兜底
+        if (picked != null) {
+            for (int i = 0; i < n; i++) if (picked.equals(urls.get(i))) return i;
+        }
+        return 0;
+    }
+
+    /**
      * 从源列表与画质等级中移除指定死源，返回新列表（不修改入参）。
      *
      * @param urls 源列表

@@ -24,6 +24,7 @@ public final class LiveMetrics {
     private static int stallRecover1 = 0;       // 卡顿恢复-L1 原地重播
     private static int stallRecover2 = 0;       // 卡顿恢复-L2 同频道换源
     private static int stallRecover3 = 0;       // 卡顿恢复-L3 换台
+    private static int fakeAlive = 0;           // 假活震荡源判定次数
     private static int netLost = 0;             // 断网次数
     private static int netReplayed = 0;         // 联网后自动重播次数
     private static long sessionStart = System.currentTimeMillis();
@@ -50,6 +51,8 @@ public final class LiveMetrics {
     public static void throttled() { synchronized (LOCK) { errorThrottled++; } }
     /** 播放中卡顿检出 */
     public static void stallDetected() { synchronized (LOCK) { stallDetected++; } }
+    /** 假活震荡源判定（短窗口反复 ready→buffering） */
+    public static void fakeAlive() { synchronized (LOCK) { fakeAlive++; } }
     /** 卡顿分级恢复：level=1 原地重播 / 2 换源 / 3 换台 */
     public static void stallRecover(int level) {
         synchronized (LOCK) {
@@ -85,6 +88,7 @@ public final class LiveMetrics {
                     + " srcSwitch=" + sourceSwitch + " chSwitch=" + channelSwitch
                     + " srcFailed=" + sourceFailed + " throttled=" + errorThrottled
                     + " stall=" + stallDetected
+                    + " fakeAlive=" + fakeAlive
                     + " stallRec(L1/L2/L3)=" + stallRecover1 + "/" + stallRecover2 + "/" + stallRecover3
                     + " netLost=" + netLost + " netReplay=" + netReplayed
                     + " directRatio=" + directRatio + "%";

@@ -9,5 +9,7 @@ public class TvApp extends Application {
         super.onCreate();
         Api.appContext = getApplicationContext();
         CrashHandler.install(this);
+        // 防篡改体检：重签名 release 包强制退出，调试/注入/root 仅记录告警
+        SecurityGuard.install(this);
     }
 }

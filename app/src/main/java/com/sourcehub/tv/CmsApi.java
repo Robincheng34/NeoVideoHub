@@ -48,7 +48,7 @@ public class CmsApi {
             new Site("暴风资源", "https://bfzyapi.com/api.php/provide/vod"),
             new Site("量子资源", "https://cj.lziapi.com/api.php/provide/vod"),
             new Site("极速资源", "https://jszyapi.com/api.php/provide/vod"),
-            new Site("非凡资源", "http://api.ffzyapi.com/api.php/provide/vod"),
+            new Site("非凡资源", "https://api.ffzyapi.com/api.php/provide/vod"),
             new Site("电影天堂", "http://caiji.dyttzyapi.com/api.php/provide/vod"),
             new Site("360资源",  "https://360zy.com/api.php/provide/vod"),
             new Site("巨量资源", "https://api.juliang.live/api/provide/vod")

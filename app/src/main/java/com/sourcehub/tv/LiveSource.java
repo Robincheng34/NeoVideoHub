@@ -666,7 +666,7 @@ public class LiveSource {
         }
         // 硬编码保底（离线首次 / 池过期）
         String[][] defs = {
-                {"CCTV1", "央视频道", "http://123.118.55.97:8686/rtp/239.3.1.129:8008"},
+                {"卡顿测试", "央视频道", "http://192.168.0.8:8899/flap.m3u8"},
                 {"CCTV5", "央视频道", "http://39.77.159.206:4002/rtp/239.253.254.192:8000"},
                 {"CCTV4", "央视频道", "http://39.77.159.206:4002/rtp/239.253.254.186:8000"},
                 {"CCTV-5+", "央视频道", "http://39.77.159.206:4002/rtp/239.253.254.193:8000"},
@@ -824,8 +824,9 @@ public class LiveSource {
     }
 
     // ================= 葫芦网（hoolo.tv）杭州市本级频道动态解析 =================
-    private static final String HOLO_API = "http://mapi.hoolo.tv/api/v1/channel_detail.php?channel_id=";
-    private static final String HOLO_REFERER = "http://www.hoolo.tv/";
+    // 控制面接口强制 HTTPS； Referer 同步升级（实测 https 返回 200，且匹配证书锁定的 hoolo.tv 域名）
+    private static final String HOLO_API = "https://mapi.hoolo.tv/api/v1/channel_detail.php?channel_id=";
+    private static final String HOLO_REFERER = "https://www.hoolo.tv/";
     /** id:显示名（西湖明珠→杭州明珠、青少·体育→杭州青少体育，与采集站杭州源同名同键合并） */
     private static final String[] HOLO_IDS = {
             "16:杭州综合", "17:杭州明珠", "18:杭州生活", "20:杭州青少体育", "21:杭州影视"

@@ -155,4 +155,44 @@ public class LivePlayLogicTest {
         assertFalse(LivePlayLogic.isSilentAudio(null, "c2.mtk.mpeg.decoder", mimes, decoders));
         assertFalse(LivePlayLogic.isSilentAudio("audio/mpeg-L2", null, mimes, decoders));
     }
+
+    @Test
+    public void isHlsSource_byPathNotQuery() {
+        assertTrue(LivePlayLogic.isHlsSource("http://x/cctv1.m3u8"));
+        assertTrue(LivePlayLogic.isHlsSource("HTTP://X/CCTV1.M3U8?token=abc"));
+        assertTrue(LivePlayLogic.isHlsSource("http://x/live.m3u8?a=.m3u8"));
+        // query 里的 m3u8 字样不算 HLS（路径为准）
+        assertFalse(LivePlayLogic.isHlsSource("http://x/rtp/239.1.1.1:8000?from=m3u8"));
+        assertFalse(LivePlayLogic.isHlsSource("http://x/rtp/239.1.1.1:8000"));
+        assertFalse(LivePlayLogic.isHlsSource(null));
+    }
+
+    @Test
+    public void pickSourceIndex_prefersRememberedThenHlsThenAnyAlive() {
+        java.util.Set<String> none = Collections.emptySet();
+        // isDead 谓词：返回 true 表示该源已死
+        java.util.function.Predicate<String> noDead = u -> false;   // 无死链
+        java.util.List<String> urls = java.util.Arrays.asList(
+                "http://x/rtp/udp1", "http://x/a.m3u8", "http://x/b.m3u8", "http://x/rtp/udp2");
+
+        // 1) 记忆源未死：最高优先（即使是组播也尊重手动选择）
+        assertEquals(3, LivePlayLogic.pickSourceIndex(
+                "http://x/rtp/udp2", urls, noDead, LivePlayLogic::isHlsSource));
+        // 2) 无记忆：第一个 HLS 活源
+        assertEquals(1, LivePlayLogic.pickSourceIndex(null, urls, noDead, LivePlayLogic::isHlsSource));
+        // 3) HLS 全死：退回任意活源（第一个组播）
+        java.util.function.Predicate<String> hlsDead = u -> u.endsWith(".m3u8");   // 仅 HLS 死
+        assertEquals(0, LivePlayLogic.pickSourceIndex(null, urls, hlsDead, LivePlayLogic::isHlsSource));
+        // 4) 记忆源已死：不返回死源，落到 HLS 活源
+        java.util.function.Predicate<String> udp2Dead = u -> u.equals("http://x/rtp/udp2");   // 仅 udp2 死
+        assertEquals(1, LivePlayLogic.pickSourceIndex(
+                "http://x/rtp/udp2", urls, udp2Dead, LivePlayLogic::isHlsSource));
+        // 5) 全死：返回记忆源下标或 0（交给上层兜底）
+        java.util.function.Predicate<String> allDead = u -> true;   // 全死
+        assertEquals(3, LivePlayLogic.pickSourceIndex(
+                "http://x/rtp/udp2", urls, allDead, LivePlayLogic::isHlsSource));
+        assertEquals(0, LivePlayLogic.pickSourceIndex(null, urls, allDead, LivePlayLogic::isHlsSource));
+        // 6) 空列表安全
+        assertEquals(0, LivePlayLogic.pickSourceIndex(null, java.util.Collections.emptyList(), noDead, LivePlayLogic::isHlsSource));
+    }
 }

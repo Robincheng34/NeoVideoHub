@@ -11,6 +11,16 @@ local.properties
 *.iml
 .idea/
 
+# 签名密钥与密码（严禁入库；CI 通过 Secrets 注入）
+app/keystore/*.jks
+app/keystore/*.keystore
+keystore.properties
+*.jks
+*.keystore
+
+# 混淆映射表（release 产物，按需可单独归档，不入库）
+app/build/outputs/mapping/
+
 # 系统文件
 .DS_Store
 Thumbs.db

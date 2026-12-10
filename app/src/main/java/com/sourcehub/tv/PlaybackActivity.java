@@ -55,6 +55,9 @@ public class PlaybackActivity extends AppCompatActivity {
     private static final int STALL_TICKS_TO_RECOVER = 2;      // 灵敏档：约 4s 触发
     private static final long STALL_STABLE_TICKS = 5;         // 连续前进 5 次（10s）视为稳定，复位恢复级别
     private static final long STALL_RECOVER_COOLDOWN_MS = 8_000;  // 卡顿自救冷却，防反复重建
+    // 假活震荡检测：短窗口内 ready→buffering 反复（源断流震荡，实测可拖 400+ 秒）
+    private static final int FAKE_ALIVE_FLAPS = 4;                // 窗口内震荡次数阈值
+    private static final long FAKE_ALIVE_WINDOW_MS = 12_000;      // 震荡统计窗口
     // E1：抖动频道动态缓冲——反复卡顿的频道下次起播用更大缓冲，减少再卡
     private static final int[] BUFFER_FAST = {5000, 15000, 500, 1500};      // 秒开档（默认）
     private static final int[] BUFFER_STABLE = {15000, 45000, 2000, 5000};  // 稳定档：缓冲翻倍，抗抖
@@ -186,6 +189,10 @@ public class PlaybackActivity extends AppCompatActivity {
     private int stallTicks = 0;            // 连续停滞采样次数
     private long stallStableTicks = 0;     // 连续前进采样次数（用于复位恢复级别）
     private int stallRecoverLevel = 0;     // 当前已升级到的恢复级别（0=正常）
+    // 假活震荡状态（每次起播在 resetStallSamplerForNewPlayback 复位）
+    private int fakeAliveFlaps = 0;        // 窗口内 ready→buffering 次数
+    private long fakeAliveWindowStart = 0; // 震荡统计窗口起点
+    private boolean fakeAliveLastReady;    // 上次状态是否 READY（只统计下降沿）
     private long lastStallRecoverTs;       // 上次卡顿自救时刻（冷却）
     private boolean stallSamplerArmed;     // 采样器是否已启动
     /** 卡顿采样器：首帧已出、用户未暂停时，检测 position 是否停滞 */
@@ -298,6 +305,53 @@ public class PlaybackActivity extends AppCompatActivity {
     /** 切台/换源时复位卡顿采样状态，避免把新源的加载期误判为卡顿 */
     private void resetStallSamplerForNewPlayback() {
         stallLastPos = -1; stallTicks = 0; stallStableTicks = 0;
+        // 假活震荡状态同步复位：新源重新统计
+        fakeAliveFlaps = 0; fakeAliveWindowStart = 0; fakeAliveLastReady = false;
+    }
+
+    /**
+     * 假活震荡统计：只数「READY→BUFFERING」下降沿——源断流震荡时播放器反复
+     * 短暂 ready 又跌回缓冲、position 几乎不动，S1 的 position 采样会被反复复位绕过，
+     * 故单独用状态沿计数。达阈值判定假活源，换源并在死链名单回写。
+     */
+    private void trackFakeAliveOscillation(int state) {
+        boolean ready = state == Player.STATE_READY;
+        if (!ready && state == Player.STATE_BUFFERING && fakeAliveLastReady) {
+            long now = System.currentTimeMillis();
+            if (fakeAliveWindowStart == 0 || now - fakeAliveWindowStart > FAKE_ALIVE_WINDOW_MS) {
+                fakeAliveWindowStart = now;
+                fakeAliveFlaps = 0;
+            }
+            fakeAliveFlaps++;
+            Api.debug("fake-alive flap " + fakeAliveFlaps + "/" + FAKE_ALIVE_FLAPS + " ch=" + vodName);
+            if (fakeAliveFlaps >= FAKE_ALIVE_FLAPS) onFakeAliveDetected();
+        }
+        fakeAliveLastReady = ready;
+    }
+
+    /** 判定假活源：换源 + 死链回写；无备用源则标记频道换台。与 S1 共用冷却互斥 */
+    private void onFakeAliveDetected() {
+        long now = System.currentTimeMillis();
+        if (now - lastStallRecoverTs < STALL_RECOVER_COOLDOWN_MS) {
+            Api.debug("fake-alive recover cooled down, skip");
+            return;
+        }
+        lastStallRecoverTs = now;
+        Api.debug("FAKE ALIVE DETECTED flaps=" + FAKE_ALIVE_FLAPS
+                + " in " + FAKE_ALIVE_WINDOW_MS + "ms ch=" + vodName + " url=" + currentUrl);
+        LiveMetrics.fakeAlive();
+        fakeAliveFlaps = 0; fakeAliveWindowStart = 0;
+        if (!switchSourceInChannel("假活震荡")) {
+            // 同频道源耗尽：标记失败换台（fallbackToPlayableChannel 已在 recoverLivePlayback，这里直接换台）
+            markCurrentFailed();
+            failStreak++;
+            Toast.makeText(this, "该频道源反复断流，自动切换下一台", Toast.LENGTH_SHORT).show();
+            final int token = playToken;
+            ui.postDelayed(() -> {
+                if (!LivePlayLogic.isTokenValid(token, playToken)) return;
+                switchChannelByStep(1, true);
+            }, 300);
+        }
     }
     private boolean sortMode;     // 频道排序模式
     private int sortIndex;        // 排序模式下当前选中行
@@ -1745,18 +1799,16 @@ public class PlaybackActivity extends AppCompatActivity {
                     .getString(LiveSource.channelKey(ch), null);
         } catch (Exception e) { return null; }
     }
-    /** 从记忆 URL 找到该频道的源下标；记忆源已判死或找不到时挑第一个活源 */
+    /** 选源：尊重主动记忆源；无记忆时优先 HLS 活源（组播卡顿主因），再退回任意活源 */
     private int rememberedSourceIndex(LiveSource.Channel ch) {
         if (ch == null || ch.urls == null || ch.urls.isEmpty()) return 0;
         String picked = getPickedSource(ch);
-        int remembered = 0;
-        if (picked != null) {
-            for (int i = 0; i < ch.urls.size(); i++) {
-                if (picked.equals(ch.urls.get(i))) { remembered = i; break; }
-            }
-        }
-        int alive = LivePlayLogic.firstAliveSource(remembered, ch.urls, LiveSource::isDead);
-        return alive < 0 ? remembered : alive;
+        int idx = LivePlayLogic.pickSourceIndex(
+                picked, ch.urls, LiveSource::isDead, LivePlayLogic::isHlsSource);
+        Api.debug("pick source ch=" + ch.name + " idx=" + idx
+                + " hls=" + LivePlayLogic.isHlsSource(ch.urls.get(idx))
+                + " remembered=" + (picked != null));
+        return idx;
     }
 
     /** 切台：更新标题、播放、记忆频道 */
@@ -3174,7 +3226,7 @@ public class PlaybackActivity extends AppCompatActivity {
         if (url.contains("hoolo.tv")) {
             // 葫芦网流必须带 Referer，否则 403
             ds.setDefaultRequestProperties(java.util.Collections
-                    .singletonMap("Referer", "http://www.hoolo.tv/"));
+                    .singletonMap("Referer", "https://www.hoolo.tv/"));
         }
         MediaItem item = new MediaItem.Builder().setUri(url).build();
         // 按 URL 特征选源：m3u8 走 HLS（chunkless 预热免首段下载）；其余（udpxy 组播 TS/直链 mp4）走 Progressive
@@ -3222,6 +3274,7 @@ public class PlaybackActivity extends AppCompatActivity {
             EnhanceMetrics.setRenderPath(enhLevel > 0 ? "effects_gl" : "surface_direct");
             player.addListener(new Player.Listener() {
                 @Override public void onPlaybackStateChanged(int state) {
+                    if (isLive) trackFakeAliveOscillation(state);   // 假活震荡：短窗口反复 ready→buffering
                     if (state == Player.STATE_READY) {
                         long cost = System.currentTimeMillis() - lastPlayTs;
                         Api.debug("playback ready in " + cost + "ms url=" + currentUrl);

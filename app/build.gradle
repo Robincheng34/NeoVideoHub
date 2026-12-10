@@ -2,6 +2,25 @@ plugins {
     id 'com.android.application'
 }
 
+// ===== 签名配置：本地 properties 优先，环境变量覆盖（CI Secrets 注入） =====
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+def ksStoreFile = System.getenv('SOURCEHUB_STORE_FILE') ?: keystoreProperties['storeFile']
+def ksStorePass = System.getenv('SOURCEHUB_STORE_PASSWORD') ?: keystoreProperties['storePassword']
+def ksKeyAlias = System.getenv('SOURCEHUB_KEY_ALIAS') ?: keystoreProperties['keyAlias']
+def ksKeyPass = System.getenv('SOURCEHUB_KEY_PASSWORD') ?: keystoreProperties['keyPassword']
+def hasReleaseKeystore = ksStoreFile && ksStorePass && ksKeyAlias && ksKeyPass
+
+// ===== 版本配置：version.properties 单一来源，环境变量可覆盖（CI 注入） =====
+def versionProperties = new Properties()
+def versionFile = rootProject.file("version.properties")
+if (versionFile.exists()) versionProperties.load(new FileInputStream(versionFile))
+def appVersionCode = (System.getenv('SOURCEHUB_VERSION_CODE') ?: versionProperties['versionCode']) as int
+def appVersionName = System.getenv('SOURCEHUB_VERSION_NAME') ?: versionProperties['versionName']
+
 android {
     namespace 'com.sourcehub.tv'
     compileSdk 36
@@ -10,8 +29,8 @@ android {
         applicationId 'com.sourcehub.tv'
         minSdk 26
         targetSdk 36
-        versionCode 1
-        versionName '1.0'
+        versionCode appVersionCode
+        versionName appVersionName
         ndk {
             abiFilters 'arm64-v8a'
         }
@@ -34,10 +53,32 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    buildTypes {
+    signingConfigs {
         release {
-            minifyEnabled false
-            signingConfig signingConfigs.debug
+            if (hasReleaseKeystore) {
+                storeFile rootProject.file(ksStoreFile)
+                storePassword ksStorePass
+                keyAlias ksKeyAlias
+                keyPassword ksKeyPass
+                // 仅 release 启用 v2/v3 完整签名，防止降级到 v1 被篡改
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // debug 保持可调试、不混淆，便于 TV 真机排查（不改包名，保留现有用户数据）
+            debuggable true
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            debuggable false
+            if (hasReleaseKeystore) signingConfig signingConfigs.release
         }
     }
 }
