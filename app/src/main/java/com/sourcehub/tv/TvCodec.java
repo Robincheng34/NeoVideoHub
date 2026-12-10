@@ -250,7 +250,29 @@ public final class TvCodec {
         DefaultRenderersFactory f = new DefaultRenderersFactory(ctx);
         f.setEnableDecoderFallback(true);
         f.setMediaCodecSelector(new TvSelector(ctx));
+        // 启用 FFmpeg 扩展渲染器（EXTENSION_MODE_ON：核心解码器不支持时才用 FFmpeg）。
+        // 电视上 MP2(audio/mpeg-L2) 只有坏硬解 c2.mtk.mpeg.decoder（输出静音），
+        // TvSelector 对该 MIME 返回空列表使 MediaCodec 判定不支持，从而交给 FFmpeg 软解出声。
+        // AAC/MP3 等核心解码器支持的格式仍走系统，不受影响。
+        f.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
         return f;
+    }
+
+    /**
+     * 该 MIME 是否已交由 FFmpeg 软解（此时不应再判为「无声音频」而换源）。
+     * 仅当 FFmpeg 原生库可用且声明支持该格式时返回 true。
+     */
+    public static boolean isSoftDecodedByFfmpeg(String mime) {
+        if (mime == null) return false;
+        if (!MimeTypes.AUDIO_MPEG_L2.equals(mime) && !MimeTypes.AUDIO_MPEG_L1.equals(mime)) {
+            return false;
+        }
+        try {
+            return androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()
+                    && androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(mime);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** 是否支持 4K：软解兜底时限制到 1080P 保证流畅 */
@@ -272,6 +294,14 @@ public final class TvCodec {
         public List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> getDecoderInfos(
                 String mimeType, boolean requiresSecureDecoder, boolean requiresTunnelingDecoder)
                 throws androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException {
+            // MP2/MPEG-1 Layer I/II：电视上只有坏硬解 c2.mtk.mpeg.decoder（声明支持但输出静音），
+            // 且无软解兜底。这里让 MediaCodec 判定「不支持」，交给 FFmpegAudioRenderer 软解出声。
+            // 若 FFmpeg so 加载失败，FfmpegAudioRenderer 同样判不支持，最终由上层 silent 检测换源兜底。
+            if (MimeTypes.AUDIO_MPEG_L2.equals(mimeType)
+                    || MimeTypes.AUDIO_MPEG_L1.equals(mimeType)) {
+                Api.debug(TAG + " select " + mimeType + " -> empty (delegate to FFmpeg)");
+                return new ArrayList<>();
+            }
             List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> raw =
                     MediaCodecSelector.DEFAULT.getDecoderInfos(
                             mimeType, requiresSecureDecoder, requiresTunnelingDecoder);

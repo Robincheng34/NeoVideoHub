@@ -34,6 +34,7 @@ import androidx.media3.common.Player;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
@@ -47,6 +48,25 @@ import com.sourcehub.tv.glass.GlassControl;
 public class PlaybackActivity extends AppCompatActivity {
     private static final String TAG = "Playback";
     private static final java.util.regex.Pattern P_CHANNEL_DIGITS = java.util.regex.Pattern.compile("\\d+");
+    // 直播首帧看门狗：起播后该时间内未真正出画面则换源/换台自救
+    private static final long LIVE_FIRST_FRAME_TIMEOUT_MS = 10_000;
+    // 播放中卡顿看门狗（S1+S2）：每 2s 采样一次 position，连续 2 次不前进（≈4s）判定卡住
+    private static final long STALL_SAMPLE_INTERVAL_MS = 2_000;
+    private static final int STALL_TICKS_TO_RECOVER = 2;      // 灵敏档：约 4s 触发
+    private static final long STALL_STABLE_TICKS = 5;         // 连续前进 5 次（10s）视为稳定，复位恢复级别
+    private static final long STALL_RECOVER_COOLDOWN_MS = 8_000;  // 卡顿自救冷却，防反复重建
+    // E1：抖动频道动态缓冲——反复卡顿的频道下次起播用更大缓冲，减少再卡
+    private static final int[] BUFFER_FAST = {5000, 15000, 500, 1500};      // 秒开档（默认）
+    private static final int[] BUFFER_STABLE = {15000, 45000, 2000, 5000};  // 稳定档：缓冲翻倍，抗抖
+    private final java.util.Set<String> jitterChannels =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());  // 会话级抖动频道（稳定key）
+    private boolean playerStableBuffer = false;    // 当前 player 是否稳定档
+    private boolean saverStarted = false;          // 进度 saver 只启动一次，避免重建 player 后重复循环
+    // 无声检测名单（可下发）：MIME 与解码器名双条件命中才判定，默认值来自 VIDAA/MT9655 实测
+    private static final String P_SILENT_MIMES = "persist.sourcehub.live.silent_mimes";
+    private static final String P_SILENT_DECODERS = "persist.sourcehub.live.silent_decoders";
+    private static final String DEF_SILENT_MIMES = "audio/mpeg-L2";
+    private static final String DEF_SILENT_DECODERS = "c2.mtk.mpeg.decoder";
     private ExoPlayer player;
     private PlayerView view;
     private TextView titleView;
@@ -56,6 +76,13 @@ public class PlaybackActivity extends AppCompatActivity {
     private int lastNetLimit = -1;          // 上次网络画质上限
     private long lastQualitySwitchTs;       // 网络换源节流
     private ConnectivityManager.NetworkCallback networkCb;
+    // ================= 网络断连自愈（S3）=================
+    private volatile boolean networkOffline;      // 当前是否处于断网状态（冻结卡顿检测）
+    private boolean networkOfflinePending;        // 断网确认防抖：onLost 后待确认
+    private boolean networkWasOffline;            // 记录曾断网，供 onAvailable 判断是否需要重播
+    private long lastNetworkEventTs;              // 网络事件节流
+    private Runnable mConfirmOffline;             // 稳定的 Runnable 对象（onCreate 初始化，供 removeCallbacks 匹配）
+    private Runnable mReplayNetwork;
     private int vodId;
     private String[] nids;
     private int epIndex = 0;
@@ -89,10 +116,15 @@ public class PlaybackActivity extends AppCompatActivity {
     /** 会话级失败频道集合（稳定 key）：自动换台跳过它们，避免绕回已知坏台 */
     private final java.util.Set<String> failedChannels =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-    private long lastSourceSwitchTs;  // 换源节流：避免错误风暴下 300ms 内反复重建播放器
-    /** 本次会话因「无声音轨」跳过的源 URL，避免换一圈回来无限循环 */
-    private final java.util.Set<String> silentSkippedUrls =
+    /** 会话级曾成功起播的频道 key：全失败时优先回退到这些已验证可播的台 */
+    private final java.util.Set<String> everPlayedChannels =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private long lastSourceSwitchTs;  // 换源节流：避免错误风暴下 300ms 内反复重建播放器
+    /** 本次会话因「无声音轨」跳过的源，按频道 key 分组，避免跨频道误跳 */
+    private final java.util.Map<String, java.util.Set<String>> silentSkippedUrls =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<>());
+    /** 本次会话「MIME → 本机解码器名」探测缓存，避免音轨变化时反复遍历 MediaCodecList */
+    private final java.util.Map<String, String> silentDecoderCache = new java.util.HashMap<>();
     private long lastBackTs;      // 返回键双击退出计时（手机触屏）
     private StringBuilder numberBuffer = new StringBuilder();  // 直播数字键选台缓冲
     private long numberTs;        // 数字键最后输入时间
@@ -135,6 +167,138 @@ public class PlaybackActivity extends AppCompatActivity {
     }
     private boolean seekApplied;  // 续播只应用一次
     private int liveUrlIndex;     // 当前频道正在使用的源序号（同频道换源）
+    private int playToken;        // 播放代次：每次起播自增，延迟回调据此丢弃过期操作
+    private boolean isWaitingFirstFrame;  // 本次起播是否仍在等真实首帧
+    private long firstFrameStartTs;       // 本次起播发起时刻
+    /** 直播首帧看门狗：超时未出画面则走换源/换台自救 */
+    private final Runnable firstFrameWatchdog = () -> {
+        if (isFinishing() || isDestroyed() || !isLive || !isWaitingFirstFrame) return;
+        LiveMetrics.firstFrameTimeout();
+        LiveMetrics.dump("liveFirstFrameTimeout");
+        boolean recovering = recoverLivePlayback("长时间无画面");
+        if (!recovering && isWaitingFirstFrame && !isFinishing() && !isDestroyed()) {
+            scheduleFirstFrameWatchdog(LIVE_FIRST_FRAME_TIMEOUT_MS);
+        }
+    };
+
+    // ================= 播放中卡顿自愈（S1 检测 + S2 分级恢复）=================
+    private long stallLastPos = -1;        // 上次采样的播放位置
+    private int stallTicks = 0;            // 连续停滞采样次数
+    private long stallStableTicks = 0;     // 连续前进采样次数（用于复位恢复级别）
+    private int stallRecoverLevel = 0;     // 当前已升级到的恢复级别（0=正常）
+    private long lastStallRecoverTs;       // 上次卡顿自救时刻（冷却）
+    private boolean stallSamplerArmed;     // 采样器是否已启动
+    /** 卡顿采样器：首帧已出、用户未暂停时，检测 position 是否停滞 */
+    private final Runnable stallSampler = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (isLive) sampleStall();
+            ui.postDelayed(this, STALL_SAMPLE_INTERVAL_MS);
+        }
+    };
+
+    /** S1：采样一次，判断画面是否卡住；命中则交给 S2 分级恢复 */
+    private void sampleStall() {
+        if (player == null || !isLive) return;
+        // 首帧未出 / 用户主动暂停 / 空闲或结束：跳过并复位。
+        // STATE_BUFFERING 故意不跳过：短暂缓冲(1~2s)不会累计到 2 次 tick，
+        // 但持续缓冲>4s 且 position 不动就是真卡住，应触发恢复。
+        int st = player.getPlaybackState();
+        boolean wantPlay = player.getPlayWhenReady();
+        // S3：断网期间冻结卡顿检测——position 停滞是断网导致的，不是源的问题，
+        // 若此时触发 L1/L2/L3 会把好源误判为坏源、乱换台
+        if (networkOffline || isWaitingFirstFrame || !wantPlay
+                || st == Player.STATE_IDLE || st == Player.STATE_ENDED) {
+            stallLastPos = -1; stallTicks = 0; stallStableTicks = 0;
+            return;
+        }
+        long pos = player.getCurrentPosition();
+        if (stallLastPos < 0) { stallLastPos = pos; return; }
+        // position 有明显前进（>250ms）：视为在播，累计稳定次数
+        if (pos - stallLastPos > 250) {
+            stallLastPos = pos;
+            stallTicks = 0;
+            stallStableTicks++;
+            if (stallStableTicks >= STALL_STABLE_TICKS && stallRecoverLevel != 0) {
+                Api.debug("stall recovered stably, reset level=" + stallRecoverLevel);
+                stallRecoverLevel = 0;   // 稳定播放 10s，判定已恢复，复位级别
+                stallStableTicks = 0;
+            }
+            return;
+        }
+        // position 停滞（画面定格、缓冲耗尽不抛 error 的典型卡顿）
+        stallTicks++;
+        stallStableTicks = 0;
+        Api.debug("stall tick=" + stallTicks + " pos=" + pos + " st=" + st + " lvl=" + stallRecoverLevel);
+        if (stallTicks >= STALL_TICKS_TO_RECOVER) {
+            stallTicks = 0;
+            stallLastPos = -1;
+            recoverStalledPlayback();
+        }
+    }
+
+    /** S2：卡顿分级恢复——L1 原地重播 → L2 同频道换源 → L3 换台；带冷却防死循环 */
+    private void recoverStalledPlayback() {
+        long now = System.currentTimeMillis();
+        if (now - lastStallRecoverTs < STALL_RECOVER_COOLDOWN_MS) {
+            Api.debug("stall recover cooled down, skip");
+            return;
+        }
+        lastStallRecoverTs = now;
+        stallRecoverLevel++;
+        LiveMetrics.stallDetected();
+        Api.debug("STALL DETECTED ch=" + vodName + " url=" + currentUrl + " -> recover L" + stallRecoverLevel);
+        if (stallRecoverLevel == 1) {
+            // L1：原地重播当前源（很多卡顿 stop+prepare 同 URL 即可恢复，不打扰换台）
+            Api.debug("stall recover L1 replay same url");
+            LiveMetrics.stallRecover(1);
+            showVodOsd("画面卡顿 · 正在恢复", 1200);
+            initPlayer(currentUrl, "直播");
+        } else if (stallRecoverLevel == 2) {
+            // L2：同频道换下一个源；同时标记该频道为抖动（E1：下次起播用大缓冲）
+            Api.debug("stall recover L2 switch source");
+            if (liveChannel != null) jitterChannels.add(LiveSource.channelKey(liveChannel));
+            if (switchSourceInChannel("画面卡顿")) {
+                LiveMetrics.stallRecover(2);
+            } else {
+                // 该频道无更多源，直接升到 L3
+                stallRecoverLevel = 2;
+                recoverStalledPlayback();
+            }
+        } else {
+            // L3：标记失败频道并换台
+            Api.debug("stall recover L3 switch channel");
+            LiveMetrics.stallRecover(3);
+            markCurrentFailed();
+            Toast.makeText(this, "画面持续卡顿，自动切换下一台", Toast.LENGTH_SHORT).show();
+            final int token = playToken;
+            ui.postDelayed(() -> {
+                if (!LivePlayLogic.isTokenValid(token, playToken)) return;
+                switchChannelByStep(1, true);
+            }, 300);
+            stallRecoverLevel = 0;
+        }
+    }
+
+    /** 启动卡顿采样器（进入直播时） */
+    private void armStallSampler() {
+        if (stallSamplerArmed) return;
+        stallSamplerArmed = true;
+        stallLastPos = -1; stallTicks = 0; stallStableTicks = 0; stallRecoverLevel = 0;
+        // S3：进入直播时按当前连通性初始化，避免残留状态误触发重播
+        networkOffline = !NetworkQuality.isOnline(this);
+        networkWasOffline = networkOffline;
+        networkOfflinePending = false;
+        ui.removeCallbacks(mConfirmOffline);
+        ui.removeCallbacks(mReplayNetwork);
+        ui.removeCallbacks(stallSampler);
+        ui.postDelayed(stallSampler, STALL_SAMPLE_INTERVAL_MS);
+    }
+
+    /** 切台/换源时复位卡顿采样状态，避免把新源的加载期误判为卡顿 */
+    private void resetStallSamplerForNewPlayback() {
+        stallLastPos = -1; stallTicks = 0; stallStableTicks = 0;
+    }
     private boolean sortMode;     // 频道排序模式
     private int sortIndex;        // 排序模式下当前选中行
     private java.util.List<LiveSource.Channel> sortList;   // 排序中的频道副本
@@ -185,6 +349,8 @@ public class PlaybackActivity extends AppCompatActivity {
 
     @Override protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        mConfirmOffline = this::confirmOffline;   // S3：稳定 Runnable，避免初始化器前向引用
+        mReplayNetwork = this::replayNetwork;
         Ui.setup(this);
         setContentView(R.layout.player);
         // 先读 isLive：直播/点播决定是否构建控制坞
@@ -366,19 +532,82 @@ public class PlaybackActivity extends AppCompatActivity {
                     (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm == null || codecDevice == null) return;
             networkCb = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    onNetworkBack();              // S3：联网恢复 → 自动重播当前台
+                    scheduleQualityRecheck();
+                }
                 @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities nc) {
+                    // 拿到带 INTERNET 能力才视为真正联网（避免仅连上 WiFi 但未通网）
+                    if (nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        onNetworkBack();
+                    }
                     scheduleQualityRecheck();
                 }
                 @Override public void onLinkPropertiesChanged(Network network, LinkProperties lp) {
                     scheduleQualityRecheck();
                 }
-                @Override public void onLost(Network network) { scheduleQualityRecheck(); }
+                @Override public void onLost(Network network) {
+                    onNetworkGone();              // S3：断网 → 冻结卡顿检测，等恢复
+                    scheduleQualityRecheck();
+                }
             };
             cm.registerDefaultNetworkCallback(networkCb);
             lastNetLimit = Math.min(NetworkQuality.maxResolution(this),
                     TvCodec.maxResolution(codecDevice));
         } catch (Exception e) {
             Api.debug("network monitor unavailable: " + e.getMessage());
+        }
+    }
+
+    // ================= S3：网络断连自愈 =================
+    /** 断网：延迟确认后冻结卡顿检测，避免断网期误判卡顿乱换源 */
+    private void onNetworkGone() {
+        if (!isLive) return;
+        long now = System.currentTimeMillis();
+        if (now - lastNetworkEventTs < 800) return;   // 网络切换抖动节流
+        lastNetworkEventTs = now;
+        networkOfflinePending = true;
+        ui.removeCallbacks(mConfirmOffline);
+        ui.postDelayed(mConfirmOffline, 2500);   // 2.5s 后复查，抗 WiFi↔以太网切换抖动
+    }
+
+    private void confirmOffline() {
+        if (isFinishing() || isDestroyed() || !isLive) return;
+        if (!networkOfflinePending) return;
+        if (NetworkQuality.isOnline(this)) { networkOfflinePending = false; return; }  // 已恢复，取消冻结
+        if (networkOffline) return;
+        networkOffline = true;
+        networkWasOffline = true;
+        LiveMetrics.networkLost();
+        Api.debug("S3 network OFFLINE: freeze stall watchdog, ch=" + vodName);
+        // 冻结期间停掉首帧狗与卡顿采样，避免误杀；采样器 run 内也会因 networkOffline 跳过
+        ui.removeCallbacks(firstFrameWatchdog);
+        showVodOsd("网络断开 · 等待恢复", 2500);
+    }
+
+    /** 联网恢复：取消冻结并自动重播当前台（仅在之前确实断过网时） */
+    private void onNetworkBack() {
+        if (!isLive) return;
+        if (networkOfflinePending) { networkOfflinePending = false; ui.removeCallbacks(mConfirmOffline); }
+        if (!networkWasOffline) return;   // 没断过网（如首次注册回调）不重播
+        networkWasOffline = false;
+        networkOffline = false;
+        ui.removeCallbacks(mConfirmOffline);
+        Api.debug("S3 network BACK: schedule replay current channel in 1.5s, ch=" + vodName);
+        ui.removeCallbacks(mReplayNetwork);
+        ui.postDelayed(mReplayNetwork, 1500);   // 等网络真正稳定再重播
+    }
+
+    private void replayNetwork() {
+        if (isFinishing() || isDestroyed() || !isLive) return;
+        if (NetworkQuality.isOnline(this) && currentUrl != null) {
+            Api.debug("S3 auto replay url=" + currentUrl);
+            LiveMetrics.networkReplayed();
+            showVodOsd("网络已恢复 · 正在重播", 1800);
+            initPlayer(currentUrl, "直播");   // 重播当前台当前源，重新武装看门狗
+        } else {
+            // 网络还没真正通，稍后重试
+            ui.postDelayed(this::replayNetwork, 2000);
         }
     }
 
@@ -1392,7 +1621,10 @@ public class PlaybackActivity extends AppCompatActivity {
     /** 切台核心：skipFailed=true 时自动跳过会话内已知失败频道 */
     private void switchChannelByStep(int step, boolean skipFailed) {
         java.util.List<LiveSource.Channel> all = LiveSource.load();
-        if (all.isEmpty()) return;
+        if (all.isEmpty()) {
+            showVodOsd("暂无可用频道，请下拉刷新源", 2500);
+            return;
+        }
         int cur = 0;
         if (liveChannel != null) {
             for (int i = 0; i < all.size(); i++) {
@@ -1410,11 +1642,37 @@ public class PlaybackActivity extends AppCompatActivity {
             chosen = cand;
             break;
         }
-        if (chosen == null) return;
+        if (chosen == null) {
+            fallbackToPlayableChannel();
+            return;
+        }
         switchChannel(chosen, true);
         if (panelDialog != null && panelDialog.isShowing()) {
             renderPanel();
         }
+    }
+
+    /**
+     * 全失败兜底：优先回到最近一个未失败且曾起播的频道；都没有则给 OSD 提示。
+     */
+    private void fallbackToPlayableChannel() {
+        java.util.List<LiveSource.Channel> all = LiveSource.load();
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        int curIdx = -1;
+        for (int i = 0; i < all.size(); i++) {
+            keys.add(LiveSource.channelKey(all.get(i)));
+            if (liveChannel != null && all.get(i).url.equals(liveChannel.url)) curIdx = i;
+        }
+        int idx = LivePlayLogic.pickFallbackIndex(keys, curIdx, failedChannels, everPlayedChannels);
+        if (idx < 0) {
+            showVodOsd("暂无可用频道，请下拉刷新源", 2500);
+            Api.debug("live fallback: no playable channel");
+            return;
+        }
+        showVodOsd("已回到可播频道 · " + all.get(idx).name, 1800);
+        Api.debug("live fallback to " + all.get(idx).name);
+        switchChannel(all.get(idx), true);
+        if (panelDialog != null && panelDialog.isShowing()) renderPanel();
     }
 
     /** 标记当前频道为失败（会话级），并回写最后一个失败源，自动换台会跳过它 */
@@ -1487,23 +1745,25 @@ public class PlaybackActivity extends AppCompatActivity {
                     .getString(LiveSource.channelKey(ch), null);
         } catch (Exception e) { return null; }
     }
-    /** 从记忆 URL 找到该频道的源下标；找不到返回 0 */
+    /** 从记忆 URL 找到该频道的源下标；记忆源已判死或找不到时挑第一个活源 */
     private int rememberedSourceIndex(LiveSource.Channel ch) {
         if (ch == null || ch.urls == null || ch.urls.isEmpty()) return 0;
         String picked = getPickedSource(ch);
+        int remembered = 0;
         if (picked != null) {
             for (int i = 0; i < ch.urls.size(); i++) {
-                if (picked.equals(ch.urls.get(i))) return i;
+                if (picked.equals(ch.urls.get(i))) { remembered = i; break; }
             }
         }
-        return 0;
+        int alive = LivePlayLogic.firstAliveSource(remembered, ch.urls, LiveSource::isDead);
+        return alive < 0 ? remembered : alive;
     }
 
     /** 切台：更新标题、播放、记忆频道 */
     private void switchChannel(LiveSource.Channel ch, boolean remember) {
         LiveMetrics.switchedChannel();
         liveChannel = ch;
-        liveUrlIndex = rememberedSourceIndex(ch);   // 用记忆源；该源超时会在 onPlayerError 自动换
+        liveUrlIndex = rememberedSourceIndex(ch);   // 用记忆源；该源无画面/报错会自动换源
         vodName = ch.name;
         setBaseTitle(ch.name);
         showChannelOsd(ch.name, ch.group);
@@ -1517,12 +1777,11 @@ public class PlaybackActivity extends AppCompatActivity {
     }
 
     /** 同频道换源：当前源播不出时切到该频道的下一个源（频道不变） */
-    private boolean switchSourceInChannel() {
+    private boolean switchSourceInChannel(String reason) {
         if (liveChannel == null || liveChannel.urls == null) return false;
         if (liveUrlIndex + 1 >= liveChannel.urls.size()) return false;
         liveUrlIndex++;
-        String msg = "线路自动切换 " + liveUrlIndex + "/" + liveChannel.urls.size()
-                + " · 原源无信号";
+        String msg = "线路自动切换 " + liveUrlIndex + "/" + liveChannel.urls.size() + " · " + reason;
         Api.debug(msg);
         showVodOsd(msg, 1800);   // 屏幕可视化，不再静默
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
@@ -2089,18 +2348,12 @@ public class PlaybackActivity extends AppCompatActivity {
                 .start();
     };
 
-    /**
-     * 本机（VIDAA/MT9655）ARC 透传全关，MP2(audio/mpeg-L2) 只有 c2.mtk.mpeg.decoder 一个坏硬解，
-     * 播放时 AudioTrack 0 active → 有画面没声音。其它编码（AAC/MP3）正常。
-     * 这里检测选中音轨落在本机「无声编码」黑名单时，自动换到同频道的下一个源（用户回报换源后有声）。
-     */
-    private static final java.util.Set<String> SILENT_AUDIO_CODECS =
-            new java.util.HashSet<>(java.util.Arrays.asList(
-                    "audio/mpeg-L2"   // MP2：本机唯一硬解无声，已实测确认
-            ));
-
     private void inspectAudioTracks(androidx.media3.common.Tracks tracks) {
         if (tracks == null || !isLive) return;
+        java.util.Set<String> mimeList = LivePlayLogic.parseCodecList(
+                SystemProps.get(P_SILENT_MIMES), DEF_SILENT_MIMES);
+        java.util.Set<String> decoderList = LivePlayLogic.parseCodecList(
+                SystemProps.get(P_SILENT_DECODERS), DEF_SILENT_DECODERS);
         StringBuilder sb = new StringBuilder("audio tracks[");
         boolean selectedSilent = false;
         for (androidx.media3.common.Tracks.Group g : tracks.getGroups()) {
@@ -2113,7 +2366,12 @@ public class PlaybackActivity extends AppCompatActivity {
                         .append(" sample=").append(sample)
                         .append(" ch=").append(f.channelCount)
                         .append(" sel=").append(sel).append("}");
-                if (sel && SILENT_AUDIO_CODECS.contains(sample)) selectedSilent = true;
+                // FFmpeg 软解已接管的 MP2/L1 能正常出声，不当作无声源换源
+                boolean softDecoded = sel && TvCodec.isSoftDecodedByFfmpeg(sample);
+                if (sel && !softDecoded
+                        && LivePlayLogic.isSilentAudio(sample, decoderOf(sample), mimeList, decoderList)) {
+                    selectedSilent = true;
+                }
             }
         }
         sb.append("] ch=").append(vodName).append(" url=").append(currentUrl)
@@ -2122,27 +2380,63 @@ public class PlaybackActivity extends AppCompatActivity {
         if (selectedSilent) onSilentAudioSourceDetected();
     }
 
+    /** 查本机支持该 MIME 的解码器名，带会话级缓存；无解码器返回空串 */
+    private String decoderOf(String mime) {
+        if (mime == null || mime.isEmpty()) return "";
+        if (silentDecoderCache.containsKey(mime)) return silentDecoderCache.get(mime);
+        String name = "";
+        try {
+            android.media.MediaCodecList list =
+                    new android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS);
+            for (android.media.MediaCodecInfo info : list.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                for (String type : info.getSupportedTypes()) {
+                    if (type.equalsIgnoreCase(mime)) { name = info.getName(); break; }
+                }
+                if (!name.isEmpty()) break;
+            }
+        } catch (SecurityException | IllegalStateException ignored) {
+            name = "";
+        }
+        silentDecoderCache.put(mime, name);
+        return name;
+    }
+
+    /** 取当前频道对应的「无声跳过源」集合；按频道 key 隔离，切台后不继承旧台的跳过记录 */
+    private java.util.Set<String> silentSkippedSetOfCurrent() {
+        String key = liveChannel == null ? "" : LiveSource.channelKey(liveChannel);
+        java.util.Set<String> set = silentSkippedUrls.get(key);
+        if (set == null) {
+            set = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+            silentSkippedUrls.put(key, set);
+        }
+        return set;
+    }
+
     /** 检测到无声编码源：本次会话跳过它，自动换到下一个源（避免死循环/误杀正在播放源） */
     private void onSilentAudioSourceDetected() {
         String url = currentUrl;
         if (url == null) return;
-        if (!silentSkippedUrls.add(url)) return;   // 已跳过过的源，不再处理（防换圈死循环）
-        Api.debug("silent audio source skipped: " + url);
+        if (!silentSkippedSetOfCurrent().add(url)) return;   // 本频道已跳过的源，不再处理
+        Api.debug("silent audio source skipped: " + url + " ch=" + vodName);
         showVodOsd("该线路无声音，自动换线…", 1500);
+        final int token = playToken;
         ui.postDelayed(() -> {
             if (isFinishing() || isDestroyed() || !isLive) return;
+            if (!LivePlayLogic.isTokenValid(token, playToken)) return;
             switchSourceSkippingSilent();
         }, 400);
     }
 
-    /** 换源：循环到下一个「未在本次会话因无声跳过」的源；全跳过则放弃 */
+    /** 换源：循环到下一个「本频道未因无声跳过」的源；全跳过则放弃 */
     private void switchSourceSkippingSilent() {
         if (liveChannel == null || liveChannel.urls == null || liveChannel.urls.isEmpty()) return;
+        java.util.Set<String> skipped = silentSkippedSetOfCurrent();
         int n = liveChannel.urls.size();
         for (int step = 1; step <= n; step++) {
             int next = (liveUrlIndex + step) % n;
             String url = liveChannel.urls.get(next);
-            if (silentSkippedUrls.contains(url)) continue;
+            if (skipped.contains(url)) continue;
             liveUrlIndex = next;
             LiveSource.setPlayingUrl(url);
             Api.debug("silent-skip switch to " + url);
@@ -2674,10 +2968,19 @@ public class PlaybackActivity extends AppCompatActivity {
         item.setPadding(dp(10), 0, dp(10), 0);
         TextView label = new TextView(this);
         int srcN = ch.urls == null ? 0 : ch.urls.size();
-        label.setText((sortMode && selected ? "≡ " : "") + ch.name
-                + (srcN > 1 ? " · " + srcN + "源" : ""));
+        // E2：源质量可视化——统计排除死链后的可用源数，颜色反映健康度
+        int availN = 0;
+        if (ch.urls != null) {
+            for (String u : ch.urls) if (!LiveSource.isDead(u)) availN++;
+        }
+        String quality = "";
+        int qColor = 0xFF8FA0B8;
+        if (srcN > 0 && availN == 0) { quality = " · 死链"; qColor = 0xFFE05A5A; }
+        else if (availN < srcN) { quality = " · " + availN + "/" + srcN + "源"; qColor = 0xFFE0A94A; }
+        else if (srcN > 1) { quality = " · " + srcN + "源"; qColor = 0xFF5BC08A; }
+        label.setText((sortMode && selected ? "≡ " : "") + ch.name + quality);
         label.setTextSize(10.5f);
-        label.setTextColor(selected || cur ? 0xFFE2B65A : 0xFFEDEFF3);
+        label.setTextColor(selected || cur ? 0xFFE2B65A : qColor);
         item.addView(label);
         registerTvRow(item, label, null, cur);
 
@@ -2852,10 +3155,16 @@ public class PlaybackActivity extends AppCompatActivity {
     private long lastPlayTs;        // 发起播放的时间戳（秒开实测）
     private String currentUrl;      // 当前播放地址
     private void initPlayer(String url, String quality) {
+        playToken++;   // 每次起播递增，旧延迟回调携带的旧代次随即失效
         lastPlayTs = System.currentTimeMillis();
         currentUrl = url;
         if (isLive) LiveSource.setPlayingUrl(url);   // 探活保护：绝不判死正在观看的源
         seekApplied = false;
+        if (isLive) {
+            armFirstFrameWatchdog();
+            resetStallSamplerForNewPlayback();  // 新源从头计时，避免把加载期误判为卡顿
+            armStallSampler();
+        }
         // 换源期间保留上一次画质标签，等新画面尺寸回报后再更新，避免标签闪烁消失
         DefaultHttpDataSource.Factory ds = new DefaultHttpDataSource.Factory()
                 .setUserAgent("Mozilla/5.0 (Linux; Android 12; TV)")
@@ -2879,12 +3188,25 @@ public class PlaybackActivity extends AppCompatActivity {
             src = new ProgressiveMediaSource.Factory(ds, new DefaultExtractorsFactory())
                     .createMediaSource(item);
         }
+        // E1：抖动频道用稳定档缓冲（需重建 player，因为 LoadControl 创建后不可变）
+        boolean wantStable = isLive && liveChannel != null
+                && jitterChannels.contains(LiveSource.channelKey(liveChannel));
+        if (player != null && isLive && wantStable != playerStableBuffer) {
+            Api.debug("E1 rebuild player buffer: " + (wantStable ? "FAST->STABLE" : "STABLE->FAST")
+                    + " ch=" + vodName);
+            try { player.stop(); player.release(); } catch (Exception ignore) {}
+            player = null;
+            if (qualityCtrl != null) { qualityCtrl.release(); qualityCtrl = null; }
+            if (view != null) view.setPlayer(null);
+        }
         if (player == null) {
+            playerStableBuffer = wantStable;
+            int[] buf = wantStable ? BUFFER_STABLE : BUFFER_FAST;
             // 低初始缓冲：500ms 即起播（默认 2500ms），直播/点播都显著提速
             DefaultLoadControl lc = new DefaultLoadControl.Builder()
                     .setPrioritizeTimeOverSizeThresholds(true)
-                    // (minBuffer, maxBuffer, 起播缓冲, 重缓冲后起播缓冲)：500ms 即起播
-                    .setBufferDurationsMs(5000, 15000, 500, 1500)
+                    // (minBuffer, maxBuffer, 起播缓冲, 重缓冲后起播缓冲)
+                    .setBufferDurationsMs(buf[0], buf[1], buf[2], buf[3])
                     .build();
             player = new ExoPlayer.Builder(this)
                     .setLoadControl(lc)
@@ -2901,14 +3223,8 @@ public class PlaybackActivity extends AppCompatActivity {
             player.addListener(new Player.Listener() {
                 @Override public void onPlaybackStateChanged(int state) {
                     if (state == Player.STATE_READY) {
-                        // 秒开实测：从发起播放到可起播的耗时
                         long cost = System.currentTimeMillis() - lastPlayTs;
                         Api.debug("playback ready in " + cost + "ms url=" + currentUrl);
-                        if (isLive) {
-                            LiveMetrics.firstFrame(cost);
-                            LiveMetrics.played();
-                            LiveMetrics.dump("liveReady");
-                        }
                     }
                     if (state == Player.STATE_ENDED) nextEpisode();
                     // 续播：必须等 STATE_READY（此时 duration 才有效）
@@ -2937,34 +3253,9 @@ public class PlaybackActivity extends AppCompatActivity {
                 @Override public void onPlayerError(androidx.media3.common.PlaybackException e) {
                     Log.e(TAG, "playback error", e);
                     if (isLive) {
-                        // 错误分类（仅用于日志与策略：IO/解析类=源问题，其它=异常）
                         String kind = e.getErrorCodeName() == null ? "unknown" : e.getErrorCodeName();
-                        boolean ioOrParse = kind.startsWith("ERROR_CODE_IO")
-                                || kind.startsWith("ERROR_CODE_PARSING")
-                                || kind.startsWith("ERROR_CODE_SOURCE");
-                        Api.debug("live error kind=" + kind + " ioOrParse=" + ioOrParse + " ch=" + vodName);
-                        // 节流：3 秒内的重复错误不再处理，避免错误风暴下反复重建播放器
-                        long now = System.currentTimeMillis();
-                        if (now - lastSourceSwitchTs < 3000) {
-                            Api.debug("live error throttled");
-                            LiveMetrics.throttled();
-                            return;
-                        }
-                        lastSourceSwitchTs = now;
-                        // 优先级：同频道换源 → 该频道源耗尽才标记失败并换台
-                        if (switchSourceInChannel()) return;
-                        markCurrentFailed();
-                        failStreak++;
-                        Api.debug("live channel exhausted, streak=" + failStreak + " ch=" + vodName);
-                        if (failStreak <= 6) {
-                            Toast.makeText(PlaybackActivity.this,
-                                    "该频道无信号，自动切换下一台", Toast.LENGTH_SHORT).show();
-                            ui.postDelayed(() -> switchChannelByStep(1, true), 300);
-                        } else {
-                            failStreak = 0;
-                            Toast.makeText(PlaybackActivity.this,
-                                    "连续多个频道无信号，请从列表选择", Toast.LENGTH_LONG).show();
-                        }
+                        Api.debug("live error kind=" + kind + " ch=" + vodName);
+                        recoverLivePlayback("源错误 " + kind);
                         return;
                     }
                     nextEpisode();
@@ -2973,7 +3264,9 @@ public class PlaybackActivity extends AppCompatActivity {
                     if (playing) {
                         failStreak = 0;
                         if (liveChannel != null) {
-                            failedChannels.remove(LiveSource.channelKey(liveChannel));
+                            String key = LiveSource.channelKey(liveChannel);
+                            failedChannels.remove(key);
+                            everPlayedChannels.add(key);
                         }
                     }
                     paintDock();
@@ -2989,25 +3282,88 @@ public class PlaybackActivity extends AppCompatActivity {
                     inspectAudioTracks(tracks);
                 }
             });
-            // 每 5 秒记录一次进度
-            android.os.Handler save = new android.os.Handler(android.os.Looper.getMainLooper());
-            Runnable saver = new Runnable() {
-                @Override public void run() {
-                    if (isFinishing() || isDestroyed()) return;
-                    if (!isLive && player != null && player.isPlaying()) {
-                        HistoryStorage.save(PlaybackActivity.this, vodId, vodName, vodPic,
-                                epName, player.getCurrentPosition(), player.getDuration());
-                    }
-                    save.postDelayed(this, 5000);
+            player.addAnalyticsListener(new AnalyticsListener() {
+                @Override public void onRenderedFirstFrame(AnalyticsListener.EventTime eventTime,
+                                                            Object surface, long renderTimeMs) {
+                    onLiveFirstFrameRendered();
                 }
-            };
-            save.postDelayed(saver, 5000);
+            });
+            // 每 5 秒记录一次进度（E1：只启动一次，重建 player 时不重复起循环）
+            if (!saverStarted) {
+                saverStarted = true;
+                android.os.Handler save = new android.os.Handler(android.os.Looper.getMainLooper());
+                Runnable saver = new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (!isLive && player != null && player.isPlaying()) {
+                            HistoryStorage.save(PlaybackActivity.this, vodId, vodName, vodPic,
+                                    epName, player.getCurrentPosition(), player.getDuration());
+                        }
+                        save.postDelayed(this, 5000);
+                    }
+                };
+                save.postDelayed(saver, 5000);
+            }
         } else {
             player.stop();
         }
         player.setMediaSource(src);
         player.prepare();
         player.play();
+    }
+
+    /** 启动本次起播的首帧看门狗 */
+    private void armFirstFrameWatchdog() {
+        isWaitingFirstFrame = true;
+        firstFrameStartTs = System.currentTimeMillis();
+        scheduleFirstFrameWatchdog(LIVE_FIRST_FRAME_TIMEOUT_MS);
+    }
+
+    /** 调度首帧看门狗 */
+    private void scheduleFirstFrameWatchdog(long delayMs) {
+        ui.removeCallbacks(firstFrameWatchdog);
+        ui.postDelayed(firstFrameWatchdog, delayMs);
+    }
+
+    /** 真实首帧渲染：取消看门狗并按真实耗时记埋点 */
+    private void onLiveFirstFrameRendered() {
+        if (!isLive || !isWaitingFirstFrame) return;
+        isWaitingFirstFrame = false;
+        ui.removeCallbacks(firstFrameWatchdog);
+        long cost = System.currentTimeMillis() - firstFrameStartTs;
+        Api.debug("live first frame rendered in " + cost + "ms url=" + currentUrl);
+        LiveMetrics.firstFrame(cost);
+        LiveMetrics.rendered();
+        LiveMetrics.played();
+        LiveMetrics.dump("liveRendered");
+    }
+
+    /** 直播自救：同频道换源，源耗尽则标记失败并换台；返回是否已安排自救 */
+    private boolean recoverLivePlayback(String reason) {
+        long now = System.currentTimeMillis();
+        if (now - lastSourceSwitchTs < 3000) {
+            Api.debug("live recover throttled reason=" + reason);
+            LiveMetrics.throttled();
+            return false;
+        }
+        lastSourceSwitchTs = now;
+        Api.debug("live recover reason=" + reason + " ch=" + vodName + " url=" + currentUrl);
+        if (switchSourceInChannel(reason)) return true;
+        markCurrentFailed();
+        failStreak++;
+        Api.debug("live channel exhausted, streak=" + failStreak + " ch=" + vodName);
+        if (failStreak <= 6) {
+            Toast.makeText(this, "该频道无信号，自动切换下一台", Toast.LENGTH_SHORT).show();
+            final int token = playToken;
+            ui.postDelayed(() -> {
+                if (!LivePlayLogic.isTokenValid(token, playToken)) return;
+                switchChannelByStep(1, true);
+            }, 300);
+        } else {
+            failStreak = 0;
+            fallbackToPlayableChannel();
+        }
+        return true;
     }
 
     private void nextEpisode() {
@@ -3082,6 +3438,9 @@ public class PlaybackActivity extends AppCompatActivity {
         if (pendingSingleTap != null) { ui.removeCallbacks(pendingSingleTap); pendingSingleTap = null; }
         if (longPressRun != null) { ui.removeCallbacks(longPressRun); longPressRun = null; }
         if (keySpeedRun != null) { ui.removeCallbacks(keySpeedRun); keySpeedRun = null; }
+        if (stallSamplerArmed) { ui.removeCallbacks(stallSampler); stallSamplerArmed = false; }
+        ui.removeCallbacks(mConfirmOffline);
+        ui.removeCallbacks(mReplayNetwork);
         speedBoosting = false;
         keyLongSpeed = false;
         // 退出即停：先存进度再彻底释放播放器，避免后台继续播放/占用音频焦点
@@ -3100,6 +3459,10 @@ public class PlaybackActivity extends AppCompatActivity {
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        ui.removeCallbacks(firstFrameWatchdog);
+        ui.removeCallbacks(stallSampler); stallSamplerArmed = false;
+        ui.removeCallbacks(mConfirmOffline);
+        ui.removeCallbacks(mReplayNetwork);
         EnhanceMetrics.dump(isLive ? "live" : "vod");
         if (qualityCtrl != null) { qualityCtrl.release(); qualityCtrl = null; }
         if (player != null) { player.release(); player = null; }

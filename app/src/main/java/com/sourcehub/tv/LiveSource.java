@@ -490,7 +490,12 @@ public class LiveSource {
     }
 
     private static final String SNAPSHOT_KEY = "live_snapshot";
+    private static final String FALLBACK_KEY = "live_fallback_pool";  // F1：实测能播的动态兜底池
     private static final long SNAPSHOT_TTL = 7L * 24 * 3600 * 1000;   // 磁盘快照 7 天内有效
+    private static final long FALLBACK_TTL = 7L * 24 * 3600 * 1000;   // 兜底池 7 天内有效
+    private static final int FALLBACK_MAX = 10;                       // 兜底池最多保留频道数
+    private static final long REFRESH_COOLDOWN_MS = 5L * 60 * 1000;   // 本进程成功拉源后 5 分钟内不重复全量拉源
+    private static volatile long lastLoadSuccessTs;                   // 本进程上次成功拉源的时刻
 
     /** 把当前频道快照持久化到磁盘（后台线程调用），供冷启动秒开 / 在线源全挂时兜底 */
     private static void persistSnapshot(List<Channel> channels) {
@@ -525,6 +530,86 @@ public class LiveSource {
             Api.debug("snapshot persisted n=" + channels.size());
         } catch (Throwable t) {
             Api.debug("snapshot persist fail " + t);
+        }
+    }
+
+    /**
+     * F1：把「实测能播」的源沉淀为动态兜底池。
+     * 候选 = 内存快照里的核心频道，且源不在当前死链名单中（探活判活/未判死）。
+     * 在探活完成后调用，此时死链名单最新，池子最准。
+     */
+    private static void persistFallbackPool() {
+        Snapshot s = snapshot;
+        if (Api.appContext == null || s == null || s.channels.isEmpty()) return;
+        try {
+            java.util.Set<String> dead = deadSet();
+            org.json.JSONArray arr = new org.json.JSONArray();
+            int added = 0;
+            for (Channel c : s.channels) {
+                if (added >= FALLBACK_MAX) break;
+                if (!isCoreChannel(c) || c.dynamicUrls || c.urls == null) continue;
+                org.json.JSONArray goodUrls = new org.json.JSONArray();
+                org.json.JSONArray goodRanks = new org.json.JSONArray();
+                for (int i = 0; i < c.urls.size(); i++) {
+                    String u = c.urls.get(i);
+                    if (u == null || u.isEmpty() || dead.contains(u)) continue;
+                    goodUrls.put(u);
+                    goodRanks.put(i < c.urlRanks.size() ? c.urlRanks.get(i) : 3);
+                }
+                if (goodUrls.length() == 0) continue;
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("n", c.name);
+                o.put("g", c.group == null ? "" : c.group);
+                o.put("u", goodUrls.optString(0));
+                o.put("us", goodUrls);
+                o.put("rk", goodRanks);
+                arr.put(o);
+                added++;
+            }
+            if (added == 0) return;
+            Api.appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(FALLBACK_KEY, arr.toString())
+                    .putLong("fallback_ts", System.currentTimeMillis()).apply();
+            Api.debug("fallback pool persisted n=" + added);
+        } catch (Throwable t) {
+            Api.debug("fallback pool persist fail " + t);
+        }
+    }
+
+    /** 从磁盘恢复动态兜底池；过期/为空返回 null */
+    private static List<Channel> restoreFallbackPool() {
+        if (Api.appContext == null) return null;
+        try {
+            android.content.SharedPreferences sp =
+                    Api.appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            long ts = sp.getLong("fallback_ts", 0);
+            if (System.currentTimeMillis() - ts > FALLBACK_TTL) return null;
+            String raw = sp.getString(FALLBACK_KEY, "");
+            if (raw == null || raw.isEmpty()) return null;
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            List<Channel> list = new ArrayList<>(arr.length());
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject o = arr.getJSONObject(i);
+                Channel c = new Channel();
+                c.name = o.optString("n");
+                c.group = o.optString("g");
+                c.url = o.optString("u");
+                org.json.JSONArray us = o.optJSONArray("us");
+                org.json.JSONArray rk = o.optJSONArray("rk");
+                if (us != null) {
+                    for (int j = 0; j < us.length(); j++) {
+                        c.urls.add(us.optString(j));
+                        c.urlRanks.add(rk != null && j < rk.length() ? rk.optInt(j, 3) : 3);
+                    }
+                }
+                if (c.urls.isEmpty() && !c.url.isEmpty()) c.urls.add(c.url);
+                if (!c.urls.isEmpty()) c.url = c.urls.get(0);
+                if (!c.urls.isEmpty()) list.add(c);
+            }
+            return list.isEmpty() ? null : list;
+        } catch (Throwable t) {
+            Api.debug("fallback pool restore fail " + t);
+            return null;
         }
     }
 
@@ -570,8 +655,16 @@ public class LiveSource {
         }
     }
 
-    /** 最后兜底：在线源全挂且无磁盘快照时的极简保底（真机实测可用的组播源） */
+    /** 最后兜底：优先用 F1 动态池（实测能播），池不可用再用硬编码保底 */
     private static List<Channel> fallbackChannels() {
+        // F1：优先恢复动态池——来自日常探活实测，比硬编码更保鲜
+        List<Channel> pooled = restoreFallbackPool();
+        if (pooled != null && pooled.size() >= 3) {
+            publish(pooled, buildGroups(pooled));
+            Api.debug("fallback channels from dynamic pool n=" + pooled.size());
+            return pooled;
+        }
+        // 硬编码保底（离线首次 / 池过期）
         String[][] defs = {
                 {"CCTV1", "央视频道", "http://123.118.55.97:8686/rtp/239.3.1.129:8008"},
                 {"CCTV5", "央视频道", "http://39.77.159.206:4002/rtp/239.253.254.192:8000"},
@@ -621,6 +714,13 @@ public class LiveSource {
 
     /** 切换到「直播」Tab 时异步刷新最新频道源，不阻塞当前秒开播放 */
     public static void refreshAsync() {
+        Snapshot cur = snapshot;
+        boolean hasSnapshot = cur != null && !cur.channels.isEmpty();
+        if (LivePlayLogic.shouldSkipRefresh(lastLoadSuccessTs, System.currentTimeMillis(),
+                REFRESH_COOLDOWN_MS, hasSnapshot)) {
+            Api.debug("live refresh skipped: within " + (REFRESH_COOLDOWN_MS / 1000) + "s cooldown");
+            return;
+        }
         if (!beginLoad()) return;   // 已有写者在拉取，直接跳过，避免重复并发拉取
         new Thread(() -> {
             try {
@@ -673,6 +773,7 @@ public class LiveSource {
             List<String> newGroups = buildGroups(merged);
             publish(merged, newGroups);
             persistSnapshot(merged);   // 成功即落盘，供下次冷启动兜底
+            lastLoadSuccessTs = System.currentTimeMillis();
             Api.debug("live merged total=" + merged.size());
             return snapshot;
         }
@@ -942,9 +1043,16 @@ public class LiveSource {
     /** 播放层登记当前 URL：探活优先探它且绝不判死，避免误杀正在观看的频道 */
     public static void setPlayingUrl(String url) { playingUrl = url; }
 
+    /** 死链判定：供选源时跳过已知死源；正在播放的源永远视为存活 */
+    public static boolean isDead(String url) {
+        if (url == null || url.isEmpty()) return false;
+        if (url.equals(playingUrl)) return false;
+        return deadSet().contains(url);
+    }
+
     /**
      * 播放层回写源质量：探测判活只是初筛，真正播放失败才是死链真相。
-     * 连续失败的源直接写入死链名单并持久化，后续 load/探活会剔除它。
+     * 连续失败的源直接写入死链名单并持久化，同时从当前快照增量剔除。
      * 注意：不写入正在播放的源（避免误杀），也不写动态鉴权源。
      */
     public static void reportDeadUrl(String url, boolean dynamic) {
@@ -952,6 +1060,7 @@ public class LiveSource {
         if (url.equals(playingUrl)) return;   // 正在播放的不判死
         if (dynamic) return;                  // 动态鉴权源 URL 会刷新，判死无意义
         deadSet().add(url);
+        pruneFromSnapshot(url);   // 增量剔除，运行时立即生效，不必等下次 load/探活
         if (Api.appContext == null) return;
         // 增量持久化：直接把当前 dead 集合写盘并刷新时间戳
         java.util.Set<String> d = deadSet();
@@ -962,6 +1071,30 @@ public class LiveSource {
                 .putLong(DEAD_TS, System.currentTimeMillis())
                 .apply();
         Api.debug("source reported dead: " + url);
+    }
+
+    /** 从当前快照的所有频道增量剔除指定死源，原子换快照；全死的频道整体移除 */
+    private static void pruneFromSnapshot(String deadUrl) {
+        Snapshot cur = snapshot;
+        if (cur == null || cur.channels.isEmpty()) return;
+        java.util.Set<String> one = java.util.Collections.singleton(deadUrl);
+        java.util.List<Channel> fresh = new java.util.ArrayList<>(cur.channels.size());
+        boolean changed = false;
+        for (Channel c : cur.channels) {
+            if (c.dynamicUrls || c.urls == null || c.urls.isEmpty() || !c.urls.contains(deadUrl)) {
+                fresh.add(c);
+                continue;
+            }
+            Channel nc = copyChannel(c);
+            LivePlayLogic.RemovedSources r = LivePlayLogic.removeDead(nc.urls, nc.urlRanks, one);
+            nc.urls = r.urls;
+            nc.urlRanks = r.ranks;
+            if (nc.urls.isEmpty()) continue;   // 该频道所有源已死，整体移除
+            nc.url = nc.urls.get(0);
+            fresh.add(nc);
+            changed = true;
+        }
+        if (changed) publish(fresh, buildGroups(fresh));
     }
 
     /** 深拷贝一个频道（含可变源列表），供探活结果安全发布 */
@@ -1050,6 +1183,8 @@ public class LiveSource {
             Api.debug("health check done: tested=" + tested.get()
                     + " newDead=" + found.size() + " revived=" + alive.size()
                     + " totalDead=" + merged.size());
+            // F1：死链名单刚更新，此刻把实测能播的核心源沉淀为动态兜底池
+            persistFallbackPool();
             checking = false;
             // 原子换快照：基于当前最新、深拷贝副本，播放线程读的对象不被触碰
             Snapshot cur = snapshot;

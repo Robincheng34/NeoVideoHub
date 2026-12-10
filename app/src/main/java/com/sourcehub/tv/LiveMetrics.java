@@ -12,22 +12,34 @@ public final class LiveMetrics {
     private LiveMetrics() {}
 
     private static final Object LOCK = new Object();
-    private static final List<Integer> firstFrameMs = new ArrayList<>();   // 首帧耗时采样
-    private static int playSuccess = 0;      // 成功起播次数
-    private static int sourceSwitch = 0;     // 自动换源次数
-    private static int channelSwitch = 0;    // 频道切换次数
-    private static int sourceFailed = 0;     // 源播放失败次数
-    private static int errorThrottled = 0;   // 被节流的重复错误
+    private static final List<Integer> firstFrameMs = new ArrayList<>();   // 真实首帧耗时采样
+    private static int playSuccess = 0;         // 真实出帧成功次数
+    private static int renderedFrames = 0;      // 真实渲染出帧次数
+    private static int firstFrameTimeouts = 0;  // 首帧超时次数
+    private static int sourceSwitch = 0;        // 自动换源次数
+    private static int channelSwitch = 0;       // 频道切换次数
+    private static int sourceFailed = 0;        // 源播放失败次数
+    private static int errorThrottled = 0;      // 被节流的重复错误
+    private static int stallDetected = 0;       // 播放中卡顿检出次数
+    private static int stallRecover1 = 0;       // 卡顿恢复-L1 原地重播
+    private static int stallRecover2 = 0;       // 卡顿恢复-L2 同频道换源
+    private static int stallRecover3 = 0;       // 卡顿恢复-L3 换台
+    private static int netLost = 0;             // 断网次数
+    private static int netReplayed = 0;         // 联网后自动重播次数
     private static long sessionStart = System.currentTimeMillis();
 
-    /** 记录一次首帧耗时（ms） */
+    /** 记录一次真实首帧耗时（ms） */
     public static void firstFrame(long ms) {
         if (ms <= 0 || ms > 60000) return;
         synchronized (LOCK) { firstFrameMs.add((int) ms); }
     }
 
-    /** 成功起播 */
+    /** 真实渲染出帧 */
+    public static void rendered() { synchronized (LOCK) { renderedFrames++; } }
+    /** 真实出帧成功 */
     public static void played() { synchronized (LOCK) { playSuccess++; } }
+    /** 首帧超时 */
+    public static void firstFrameTimeout() { synchronized (LOCK) { firstFrameTimeouts++; } }
     /** 自动换源 */
     public static void switchedSource() { synchronized (LOCK) { sourceSwitch++; } }
     /** 频道切换 */
@@ -36,24 +48,46 @@ public final class LiveMetrics {
     public static void sourceFailed() { synchronized (LOCK) { sourceFailed++; } }
     /** 错误被节流 */
     public static void throttled() { synchronized (LOCK) { errorThrottled++; } }
+    /** 播放中卡顿检出 */
+    public static void stallDetected() { synchronized (LOCK) { stallDetected++; } }
+    /** 卡顿分级恢复：level=1 原地重播 / 2 换源 / 3 换台 */
+    public static void stallRecover(int level) {
+        synchronized (LOCK) {
+            if (level == 1) stallRecover1++;
+            else if (level == 2) stallRecover2++;
+            else if (level == 3) stallRecover3++;
+        }
+    }
+    /** 断网 */
+    public static void networkLost() { synchronized (LOCK) { netLost++; } }
+    /** 联网后自动重播 */
+    public static void networkReplayed() { synchronized (LOCK) { netReplayed++; } }
 
     /** 输出一行聚合指标到 debug.log（前缀 [METRICS] 便于检索） */
-    public static void dump(String tag) {
+    public static void dump(String tag) { Api.debug(buildDump(tag)); }
+
+    /** 生成聚合指标行 */
+    static String buildDump(String tag) {
         synchronized (LOCK) {
             List<Integer> sorted = new ArrayList<>(firstFrameMs);
             Collections.sort(sorted);
             int p50 = percentile(sorted, 50);
             int p95 = percentile(sorted, 95);
             int n = sorted.size();
-            int successRate = (sourceSwitch + playSuccess) > 0
+            // 首源直接出帧占比
+            int directRatio = (sourceSwitch + playSuccess) > 0
                     ? (int) (playSuccess * 100L / (playSuccess + sourceSwitch)) : 0;
-            String line = "[METRICS] " + tag
+            return "[METRICS] " + tag
                     + " session=" + ((System.currentTimeMillis() - sessionStart) / 1000) + "s"
                     + " firstFrame_n=" + n + " p50=" + p50 + "ms p95=" + p95 + "ms"
-                    + " played=" + playSuccess + " srcSwitch=" + sourceSwitch
-                    + " chSwitch=" + channelSwitch + " srcFailed=" + sourceFailed
-                    + " throttled=" + errorThrottled + " playRatio=" + successRate + "%";
-            Api.debug(line);
+                    + " played=" + playSuccess + " rendered=" + renderedFrames
+                    + " timeout=" + firstFrameTimeouts
+                    + " srcSwitch=" + sourceSwitch + " chSwitch=" + channelSwitch
+                    + " srcFailed=" + sourceFailed + " throttled=" + errorThrottled
+                    + " stall=" + stallDetected
+                    + " stallRec(L1/L2/L3)=" + stallRecover1 + "/" + stallRecover2 + "/" + stallRecover3
+                    + " netLost=" + netLost + " netReplay=" + netReplayed
+                    + " directRatio=" + directRatio + "%";
         }
     }
 
@@ -69,8 +103,11 @@ public final class LiveMetrics {
     public static void reset() {
         synchronized (LOCK) {
             firstFrameMs.clear();
-            playSuccess = 0; sourceSwitch = 0; channelSwitch = 0;
+            playSuccess = 0; renderedFrames = 0; firstFrameTimeouts = 0;
+            sourceSwitch = 0; channelSwitch = 0;
             sourceFailed = 0; errorThrottled = 0;
+            stallDetected = 0; stallRecover1 = 0; stallRecover2 = 0; stallRecover3 = 0;
+            netLost = 0; netReplayed = 0;
             sessionStart = System.currentTimeMillis();
         }
     }

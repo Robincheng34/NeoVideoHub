@@ -43,6 +43,21 @@ public final class NetworkQuality {
         }
     }
 
+    /** 是否有可用的互联网连接（S3 断网自愈判据）：比 maxResolution 更直接 */
+    public static boolean isOnline(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            ConnectivityManager cm =
+                    (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            NetworkCapabilities nc = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            if (nc == null) return false;
+            return nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** 画质档位标签：4K / 2K / 1080P / 720P */
     public static String label(int res) {
         if (res >= 2160) return "4K";
