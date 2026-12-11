@@ -2,7 +2,7 @@
 
 > 一款面向 Android TV / 电视盒子的直播 + 点播客户端，采用 Leanback 风格设计，遥控器全程可操作，同时兼容手机触摸。
 >
-> 仓库：`Robincheng34/SourceHubTV`（私有源码） · 下载镜像：`Robincheng34/SourceHubTV-apk`（公开）
+> 仓库：`Robincheng34/NeoVideoHub`（私有源码） · 下载镜像：`Robincheng34/NeoVideoHub-apk`（公开）
 
 ---
 
@@ -38,10 +38,10 @@
 **直接下载最新 APK（公开镜像，免登录）：**
 
 ```
-https://raw.githubusercontent.com/Robincheng34/SourceHubTV-apk/main/NeoVideoHub-v1.1.0-release.apk
+https://github.com/Robincheng34/NeoVideoHub-apk/releases/download/v1.1.0/NeoVideoHub-v1.1.0-release.apk
 ```
 
-也可在 [SourceHubTV-apk Releases](https://github.com/Robincheng34/SourceHubTV-apk/releases) 页面下载。
+也可在 [NeoVideoHub-apk Releases](https://github.com/Robincheng34/NeoVideoHub-apk/releases) 页面下载。
 
 - 当前版本：**v1.1.0**（versionCode 2）
 - 包名：`com.sourcehub.tv`（保持不变，可覆盖安装，本地数据不丢）
