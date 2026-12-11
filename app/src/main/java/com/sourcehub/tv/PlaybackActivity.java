@@ -89,6 +89,9 @@ public class PlaybackActivity extends AppCompatActivity {
     private int vodId;
     private String[] nids;
     private int epIndex = 0;
+    private int vodRetry = 0;   // 点播单集原地重试计数：源抖动时先重试当前源，消掉再换集/退出
+    private String fallbackNid;  // 智能档：4K源播放失败时回退的普通源URL
+    private boolean fallbackUsed; // 本集是否已回退过普通源（防循环）
     private String vodName, vodPic, epName;
     private long castSeekMs;      // 投屏下发的起播进度
     private boolean fromCast;     // 是否由投屏指令拉起
@@ -446,6 +449,8 @@ public class PlaybackActivity extends AppCompatActivity {
         epName = ep;
         castSeekMs = b.getLong("castPosMs", 0);
         fromCast = b.getBoolean("fromCast", false);
+        fallbackNid = b.getString("fallbackNid");
+        fallbackUsed = false;
         setBaseTitle(name);
         codecDevice = TvCodec.detect(getApplicationContext());
         registerNetworkQualityMonitor();
@@ -457,21 +462,36 @@ public class PlaybackActivity extends AppCompatActivity {
             buildChannelPanel();
             buildChannelOsd();
             playLastChannel();
-        } else new AsyncTask<Void, Void, Api.Movie>() {
-            @Override protected Api.Movie doInBackground(Void... v) {
-                try { return Api.detail(vodId); } catch (Exception e) { return null; }
-            }
-            @Override protected void onPostExecute(Api.Movie m) {
-                if (m != null && !m.episodes.isEmpty()) {
-                    nids = new String[m.episodes.size()];
-                    for (int i = 0; i < m.episodes.size(); i++) {
-                        nids[i] = m.episodes.get(i).nid;
+        } else {
+            // CMS 片（4K片库等）自带播放地址：本地建选集，跳过主站按 id 查询（大 id 会溢出查不到）
+            final String carriedRaw = b.getString("playUrlRaw");
+            if (carriedRaw != null && !carriedRaw.isEmpty()) {
+                java.util.List<Api.Ep> eps = CmsApi.episodes(carriedRaw);
+                if (!eps.isEmpty()) {
+                    nids = new String[eps.size()];
+                    for (int i = 0; i < eps.size(); i++) {
+                        nids[i] = eps.get(i).nid;
                         if (nids[i].equals(nid)) epIndex = i;
                     }
                 }
+                Api.debug("vod use carried playUrlRaw eps=" + (nids == null ? 0 : nids.length));
                 prepare(nid);
-            }
-        }.execute();
+            } else new AsyncTask<Void, Void, Api.Movie>() {
+                @Override protected Api.Movie doInBackground(Void... v) {
+                    try { return Api.detail(vodId); } catch (Exception e) { return null; }
+                }
+                @Override protected void onPostExecute(Api.Movie m) {
+                    if (m != null && !m.episodes.isEmpty()) {
+                        nids = new String[m.episodes.size()];
+                        for (int i = 0; i < m.episodes.size(); i++) {
+                            nids[i] = m.episodes.get(i).nid;
+                            if (nids[i].equals(nid)) epIndex = i;
+                        }
+                    }
+                    prepare(nid);
+                }
+            }.execute();
+        }
     }
 
     // ================= 控制坞 =================
@@ -3305,17 +3325,46 @@ public class PlaybackActivity extends AppCompatActivity {
                 }
                 @Override public void onPlayerError(androidx.media3.common.PlaybackException e) {
                     Log.e(TAG, "playback error", e);
+                    String ec = e.getErrorCodeName() == null ? "unknown" : e.getErrorCodeName();
+                    Api.debug("vod error kind=" + ec + " isLive=" + isLive
+                            + " retry=" + vodRetry + " src=" + currentUrl);
                     if (isLive) {
                         String kind = e.getErrorCodeName() == null ? "unknown" : e.getErrorCodeName();
                         Api.debug("live error kind=" + kind + " ch=" + vodName);
                         recoverLivePlayback("源错误 " + kind);
                         return;
                     }
+                    // 智能档：4K源本机不兼容(帧处理/解码失败)时，回退普通源一次。
+                    boolean incompatible = ec.contains("VIDEO_FRAME_PROCESSING")
+                            || ec.contains("DECODING") || ec.contains("FORMAT");
+                    if (!isLive && incompatible && fallbackNid != null && !fallbackUsed) {
+                        fallbackUsed = true;
+                        vodRetry = 0;
+                        Api.debug("smart fallback to normal source: " + fallbackNid);
+                        Toast.makeText(PlaybackActivity.this, "4K源不兼容，已切换到普通高清源", Toast.LENGTH_SHORT).show();
+                        ui.postDelayed(() -> {
+                            if (!isFinishing() && !isDestroyed()) prepare(fallbackNid);
+                        }, 500);
+                        return;
+                    }
+                    // 点播：先原地重试当前集（源抖动自愈），避免单集片源一抖就 finish 退回详情。
+                    // 连续失败 3 次才换下一集；真正播完(STATE_ENDED)仍走 nextEpisode 不变。
+                    if (nids != null && epIndex < nids.length && vodRetry < 2) {
+                        vodRetry++;
+                        Api.debug("vod source retry " + vodRetry + "/2 ep=" + epIndex
+                                + " url=" + nids[epIndex]);
+                        ui.postDelayed(() -> {
+                            if (!isFinishing() && !isDestroyed()) prepare(nids[epIndex]);
+                        }, 600);
+                        return;
+                    }
+                    vodRetry = 0;
                     nextEpisode();
                 }
                 @Override public void onIsPlayingChanged(boolean playing) {
                     if (playing) {
                         failStreak = 0;
+                        vodRetry = 0;   // 正常出画即清零重试计数
                         if (liveChannel != null) {
                             String key = LiveSource.channelKey(liveChannel);
                             failedChannels.remove(key);

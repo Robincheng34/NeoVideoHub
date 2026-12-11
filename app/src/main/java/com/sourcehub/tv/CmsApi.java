@@ -85,6 +85,114 @@ public class CmsApi {
         return parse(url, site);
     }
 
+    /** 专供「4K片库」的实时 4K 源站：实测巨量资源搜 4K 返回 720 部真 4K 电影（带分类）。
+     *  艾旦等站搜 4K 混成人内容，禁用。 */
+    private static final Site[] SOURCE_4K = {
+            new Site("巨量资源", "https://api.juliang.live/api/provide/vod")
+    };
+
+    /** 真 4K 片判定：片名含独立 4K/2160p 后缀，且排除 24k/2024K 等数字误匹配与成人内容。
+     *  只认「4K」前面不是数字、且整体是正常片名（含分类）的条目。 */
+    private static boolean isReal4K(Api.Movie m) {
+        if (m == null || m.name == null) return false;
+        String n = m.name.toLowerCase(java.util.Locale.ROOT);
+        // 成人内容整站排除（兜底，虽然 SOURCE_4K 已不含这类站）
+        String cls = m.class_ == null ? "" : m.class_;
+        if (java.util.regex.Pattern.compile("(?i)色情|成人|伦理|探花|偷拍|自拍|福利|骚| Av |一品|撸|丝袜|美腿").matcher(cls + n).find()) return false;
+        // 必须含 4K 或 2160 标记
+        if (!n.contains("4k") && !n.contains("2160")) return false;
+        // 排除 24K / 2024K / 2024 KBS 之类：4K 前紧跟数字即为误匹配
+        // 用正则找 4k 出现位置，若前一个字符是数字则判为误匹配（除非后面还有独立片名带4K结尾）
+        java.util.regex.Matcher mm = java.util.regex.Pattern.compile("([0-9])4k").matcher(n);
+        if (mm.find()) {
+            // 形如 24k/2024k：去掉这段误匹配后再看是否还有其它独立 4K
+            String stripped = n.replaceAll("[0-9]4k", "");
+            if (!stripped.contains("4k") && !stripped.contains("2160")) return false;
+        }
+        // 有分类的片子优先（真电影）；无分类的再排除纯综艺/赛事误命中
+        if (cls.isEmpty() && (n.contains("kbs") || n.contains("kpl") || n.contains("电竞")
+                || n.contains("决赛") || n.contains("世界杯") || n.contains("联赛")
+                || n.contains("常规赛") || n.contains("体育") || n.contains("vs"))) return false;
+        // 体育赛事即使有分类也排除（分类可能为空串）
+        if (n.contains("世界杯") || n.contains("决赛") && cls.contains("体育")) return false;
+        return true;
+    }
+
+    /** 按片名找它的 4K 版本源（详情「4K档/智能档」用）。
+     *  取片名主干（去画质/地区后缀）搜 "主干+4K"，在结果里挑片名最相近的真4K条，
+     *  返回带 sourceUrl+playUrlRaw 的 Movie；找不到返回 null。 */
+    public static Api.Movie find4KByTitle(String title) {
+        if (title == null || title.isEmpty()) return null;
+        String base = title.replaceAll("(?i)\\s*(4K|2160p?|蓝光|国语|粤语|高清|HD)\\s*", "")
+                .replaceAll("\\s*\\[[^\\]]*\\]\\s*", "").trim();
+        if (base.length() < 2) base = title;
+        Api.Movie best = null;
+        int bestScore = -1;
+        for (Site site : SOURCE_4K) {
+            try {
+                // 实测：巨量站搜索是精确短语匹配，主干+" 4K"会 total=0；
+                // 直接搜主干，结果里就包含该片的 4K 版本。
+                List<Api.Movie> got = parse(site.url + "?ac=videolist&wd="
+                        + URLEncoder.encode(base, "UTF-8"), site);
+                for (Api.Movie m : got) {
+                    if (!isReal4K(m)) continue;
+                    // 片名包含主干越多越匹配；主干长度做归一化
+                    String mn = m.name.toLowerCase(java.util.Locale.ROOT);
+                    String bn = base.toLowerCase(java.util.Locale.ROOT);
+                    int score = 0;
+                    if (mn.contains(bn)) score = 100;
+                    else {
+                        // 逐字匹配主干字符
+                        int hit = 0;
+                        for (char c : bn.toCharArray()) if (mn.indexOf(c) >= 0) hit++;
+                        score = bn.isEmpty() ? 0 : hit * 100 / bn.length();
+                    }
+                    if (score >= 60 && score > bestScore) { bestScore = score; best = m; }
+                }
+            } catch (Exception e) {
+                Api.debug("find4K skip " + site.name + " " + e);
+            }
+        }
+        Api.debug("find4K \"" + base + "\" -> " + (best == null ? "none" : best.name));
+        return best;
+    }
+
+    /** 「4K片库」实时源：并发搜 4K 站，精确过滤成真 4K 电影，按片名去重，最多返回 max 部。
+     *  完全实时、不落地本地片库。 */
+    public static List<Api.Movie> search4K(int max) {
+        final List<Api.Movie> pool = java.util.Collections.synchronizedList(new ArrayList<>());
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(SOURCE_4K.length);
+        for (final Site site : SOURCE_4K) {
+            new Thread(() -> {
+                try {
+                    // 拉 3 页共约 60 部，足够填满片库并过滤
+                    for (int pg = 1; pg <= 3; pg++) {
+                        List<Api.Movie> got = parse(site.url + "?ac=videolist&wd=4K&pg=" + pg, site);
+                        for (Api.Movie m : got) if (isReal4K(m)) pool.add(m);
+                        if (got.size() < 20) break;
+                    }
+                } catch (Exception e) {
+                    Api.debug("4k source skip " + site.name + " " + e);
+                } finally {
+                    latch.countDown();
+                }
+            }, "cms-4k-" + site.name).start();
+        }
+        try { latch.await(8, java.util.concurrent.TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        // 按片名去重（国语/粤语多版本保留其一，优先国语），过滤后截断
+        java.util.LinkedHashMap<String, Api.Movie> uniq = new java.util.LinkedHashMap<>();
+        java.util.Set<String> seenBase = new java.util.HashSet<>();
+        for (Api.Movie m : pool) {
+            String base = m.name.replaceAll("(?i)\\s*(国语|粤语|4K|2160p?)\\s*", "").trim();
+            if (!seenBase.add(base)) continue;
+            uniq.put(base, m);
+            if (uniq.size() >= max) break;
+        }
+        Api.debug("4k source pool=" + pool.size() + " uniq=" + uniq.size());
+        return new ArrayList<>(uniq.values());
+    }
+
     /** 详情：{api}?ac=videolist&ids={id} */
     public static Api.Movie detail(Site site, int id) throws Exception {
         List<Api.Movie> items = parse(site.url + "?ac=videolist&ids=" + id, site);

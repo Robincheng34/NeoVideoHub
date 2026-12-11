@@ -62,9 +62,16 @@ public class SearchActivity extends FragmentActivity {
 
         root.addView(new com.sourcehub.tv.glass.AuraView(this), new FrameLayout.LayoutParams(-1, -1));
 
+        // 整页滚动：顶栏 + 结果都在同一个 ScrollView 里，上滑时整页一起滚走，
+        // 顶栏滑出屏幕、结果占满全屏，不会出现「结果挤在底部小块区域」。
+        ScrollView page = new ScrollView(this);
+        page.setVerticalScrollBarEnabled(false);
+        page.setFillViewport(true);
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        root.addView(col, new FrameLayout.LayoutParams(-1, -2));
+        page.addView(col, new ScrollView.LayoutParams(-1, -2));
 
         // 顶栏：返回箭头 + 输入框 + 放大镜搜索按钮
         int safeH = Ui.safeMarginH(this, 48);
@@ -196,12 +203,8 @@ public class SearchActivity extends FragmentActivity {
         grid.setClipChildren(false);
         grid.setClipToPadding(false);
         grid.setPadding(safeH, dp(16), safeH, dp(48));
-        ScrollView sc = new ScrollView(this);
-        sc.setVerticalScrollBarEnabled(false);
-        sc.setClipChildren(false);
-        sc.setClipToPadding(false);
-        sc.addView(grid, new ScrollView.LayoutParams(-1, -2));
-        col.addView(sc, new LinearLayout.LayoutParams(-1, 0, 1f));
+        // 结果网格直接进整页 col，不再单独包一层 ScrollView
+        col.addView(grid, new LinearLayout.LayoutParams(-1, -2));
         root.addView(empty, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
         renderSuggestions();
         input.setFocusable(true);
@@ -498,9 +501,8 @@ public class SearchActivity extends FragmentActivity {
         loadPoster(ph, m.pic);
 
         item.setOnFocusChangeListener((v, f) -> {
-            v.animate().scaleX(f ? 1.05f : 1f).scaleY(f ? 1.05f : 1f)
-                    .setDuration(220).start();
-            box.setElevation(f ? dp(18) : 0);
+            // 不用 elevation：抬高 Z 会让卡片进入独立绘制层、绕过 ScrollView 裁剪，
+            // 滚动时溢出盖住顶栏。焦点态只用描边环+变暖文字表达。
             ring.animate().alpha(f ? 1f : 0f).setDuration(180).start();
             t.setTextColor(f ? 0xFFE2B65A : 0xFFEDEFF3);
         });

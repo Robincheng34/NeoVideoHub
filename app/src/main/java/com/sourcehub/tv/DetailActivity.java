@@ -58,10 +58,16 @@ public class DetailActivity extends FragmentActivity {
     private boolean epDesc;                 // 选集倒序
     private java.util.List<Api.Ep> epRaw;   // 原始剧集（排序源）
     private Api.Ep selectedEp;
-    private GlassControl playBtn, favBtn;
+    private GlassControl playBtn, favBtn, qualityBtn;
     private FrameLayout actShell;
     private GlassCapsule actBg, actLens;
     private int actIndex = 0;
+
+    // 画质档位：0=蓝光(普通源) 1=4K(4K源库) 2=智能(优先4K，失败退普通)
+    private static final String PREF_QUALITY_MODE = "sourcehub_quality_mode";
+    private static final String[] QUALITY_LABELS = {"蓝光", "4K", "智能"};
+    private int qualityMode = 0;
+    private String fallbackNid;   // 智能档：4K源播放失败时回退的普通源URL
     private ProgressBar loading;
     private SharedPreferences favPrefs;
 
@@ -89,6 +95,10 @@ public class DetailActivity extends FragmentActivity {
         b.putString("area", m.area);
         b.putString("desc", m.desc);
         if (m.sourceUrl != null) b.putString("cmsSiteUrl", m.sourceUrl);
+        // CMS 片（如4K片库）常有大整数 vod_id，int 传参溢出；
+        // 搜索结果已自带播放地址，直接带过去用，无需按 id 二次查详情。
+        if (m.playUrlRaw != null) b.putString("playUrlRaw", m.playUrlRaw);
+        else b.putString("playUrlRaw", "");
         Intent i = new Intent(from, DetailActivity.class);
         i.putExtras(b);
         from.startActivity(i);
@@ -98,6 +108,8 @@ public class DetailActivity extends FragmentActivity {
         super.onCreate(savedInstanceState);
         Ui.setup(this);
         favPrefs = getSharedPreferences("sourcehub_fav", MODE_PRIVATE);
+        qualityMode = getSharedPreferences(PREF_QUALITY_MODE, MODE_PRIVATE).getInt("mode", 0);
+        fallbackNid = null;
         cmsSiteUrl = getIntent().getStringExtra("cmsSiteUrl");
         movie = fromIntent();
         setContentView(build());
@@ -127,6 +139,7 @@ public class DetailActivity extends FragmentActivity {
         m.year = b.getString("year");
         m.area = b.getString("area");
         m.desc = b.getString("desc");
+        m.playUrlRaw = b.getString("playUrlRaw");   // 恢复卡片自带播放源（4K片库/智能档回退用）
         return m;
     }
 
@@ -337,17 +350,16 @@ public class DetailActivity extends FragmentActivity {
         favBtn.setOnClickListener(v -> toggleFav());
         actRow.addView(favBtn, new LinearLayout.LayoutParams(dp(96), actH));
 
-        GlassControl quality = new GlassControl(this);
-        quality.setLabel("蓝光");
-        quality.setTextSizePx(dpF(10.5));
-        quality.setTextColor(0xFF2F6C86);
-        quality.setRadiusPx(dp(15));
-        quality.setPadH(dp(12));
-        quality.setGhostMode(true);
-        quality.setFlatFocus(true);
-        quality.setFocusable(false);
-        quality.setClickable(false);
-        actRow.addView(quality, new LinearLayout.LayoutParams(dp(86), actH));
+        qualityBtn = new GlassControl(this);
+        qualityBtn.setTextSizePx(dpF(10.5));
+        qualityBtn.setTextColor(0xFF2F6C86);
+        qualityBtn.setRadiusPx(dp(15));
+        qualityBtn.setPadH(dp(12));
+        qualityBtn.setGhostMode(true);
+        qualityBtn.setFlatFocus(true);
+        qualityBtn.setFocusable(false);
+        qualityBtn.setOnClickListener(v -> switchQualityMode());
+        actRow.addView(qualityBtn, new LinearLayout.LayoutParams(dp(86), actH));
         FrameLayout.LayoutParams rowLp = new FrameLayout.LayoutParams(-2, actH);
         rowLp.topMargin = actPadV;
         actShell.addView(actRow, rowLp);
@@ -361,10 +373,14 @@ public class DetailActivity extends FragmentActivity {
         actShell.setOnTouchListener((v, ev) -> {
             if (ev.getAction() == android.view.MotionEvent.ACTION_UP) {
                 int x = (int) ev.getX();
-                actIndex = x < v.getWidth() / 2 ? 0 : 1;
+                int w = v.getWidth();
+                // 三等分：播放 / 收藏 / 画质档
+                actIndex = x < w / 3 ? 0 : (x < w * 2 / 3 ? 1 : 2);
                 paintActions();
                 moveActLens(true);
-                if (actIndex == 0) playFirst(); else toggleFav();
+                if (actIndex == 0) playFirst();
+                else if (actIndex == 1) toggleFav();
+                else switchQualityMode();
                 v.performClick();
             }
             return true;
@@ -377,7 +393,7 @@ public class DetailActivity extends FragmentActivity {
                 moveActLens(true);
                 return true;
             }
-            if (code == KeyEvent.KEYCODE_DPAD_RIGHT && actIndex < 1) {
+            if (code == KeyEvent.KEYCODE_DPAD_RIGHT && actIndex < 2) {
                 actIndex++;
                 paintActions();
                 moveActLens(true);
@@ -385,7 +401,9 @@ public class DetailActivity extends FragmentActivity {
             }
             if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
                     || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-                if (actIndex == 0) playFirst(); else toggleFav();
+                if (actIndex == 0) playFirst();
+                else if (actIndex == 1) toggleFav();
+                else switchQualityMode();
                 return true;
             }
             return false;
@@ -632,26 +650,42 @@ public class DetailActivity extends FragmentActivity {
         return item;
     }
 
+    /** 画质档三档循环切换：蓝光 → 4K → 智能 → 蓝光。切换后按新档位重新取源。 */
+    private void switchQualityMode() {
+        qualityMode = (qualityMode + 1) % QUALITY_LABELS.length;
+        getSharedPreferences(PREF_QUALITY_MODE, MODE_PRIVATE).edit()
+                .putInt("mode", qualityMode).apply();
+        if (qualityBtn != null) qualityBtn.setLabel(QUALITY_LABELS[qualityMode]);
+        paintActions();
+        String tip = qualityMode == 0 ? "蓝光 · 普通高清源"
+                : qualityMode == 1 ? "4K · 超清源库" : "智能 · 优先4K失败自动退普通";
+        Toast.makeText(this, tip, Toast.LENGTH_SHORT).show();
+        Api.debug("quality mode -> " + QUALITY_LABELS[qualityMode]);
+        // 按新档位重新解析播放源
+        loadDetail();
+    }
+
     private void paintActions() {
         if (playBtn == null || favBtn == null) return;
         boolean focused = actShell != null && actShell.isFocused();
         playBtn.setTextColor(actIndex == 0 && focused ? 0xFF0B0D11 : 0xFF23272E);
         favBtn.setTextColor(actIndex == 1 && focused ? 0xFF0B0D11 : 0xFF5C636D);
+        if (qualityBtn != null) {
+            qualityBtn.setLabel(QUALITY_LABELS[qualityMode]);
+            qualityBtn.setTextColor(actIndex == 2 && focused ? 0xFF0B0D11 : 0xFF2F6C86);
+            qualityBtn.invalidate();
+        }
         playBtn.invalidate();
         favBtn.invalidate();
-        if (actLens != null) {
-            float s = actIndex == 0 ? 1f : 1f;
-            playBtn.animate().scaleX(s).scaleY(s).setDuration(180).start();
-            favBtn.animate().scaleX(s).scaleY(s).setDuration(180).start();
-        }
     }
 
     /** 焦点镜片：位置与宽度一起插值，带一点过冲 */
     private void moveActLens(boolean animate) {
         if (actLens == null) return;
         final int actH = dp(34);
-        final int toW = actIndex == 0 ? dp(112) : dp(100);
-        final float toX = actIndex == 0 ? dp(1) : dp(106) - dp(2);
+        // 三格镜片位置：播放/收藏/画质档，宽度跟随三格布局
+        final int toW = actIndex == 0 ? dp(110) : (actIndex == 1 ? dp(100) : dp(90));
+        final float toX = actIndex == 0 ? dp(1) : (actIndex == 1 ? dp(107) : dp(203));
         if (!animate) { applyActLens(toX, toW, actH); return; }
         final float fromX = actLens.getX();
         final int fromW = actLens.getLayoutParams().width;
@@ -742,10 +776,57 @@ public class DetailActivity extends FragmentActivity {
     }
 
     private void loadDetail() {
+        // 卡片自带的播放地址（4K片库等 CMS 片）：vod_id 可能是超出 int 的大数，
+        // 直接用搜索结果里的 playUrlRaw 构造选集，避免按 id 二次查询失败。
+        final String carriedPlayUrl = getIntent().getStringExtra("playUrlRaw");
         new AsyncTask<Void, Void, Api.Movie>() {
             @Override protected Api.Movie doInBackground(Void... v) {
                 try {
+                    // 4K档/智能档：按片名优先取 4K 源库的版本
+                    if (qualityMode == 1 || qualityMode == 2) {
+                        // 智能档先记下普通源作为回退：优先卡片自带源，
+                        // 再兜底读 intent extras（fromIntent 恢复前的入口）。
+                        if (qualityMode == 2) {
+                            String normalRaw = movie.playUrlRaw;
+                            if (normalRaw == null || normalRaw.isEmpty()) {
+                                normalRaw = getIntent().getStringExtra("playUrlRaw");
+                            }
+                            if (normalRaw != null && !normalRaw.isEmpty()) {
+                                List<Api.Ep> normalEps = CmsApi.episodes(normalRaw);
+                                if (!normalEps.isEmpty()) fallbackNid = normalEps.get(0).nid;
+                            }
+                            // 主站片没有 playUrlRaw：按 id 查普通源第一集作为回退
+                            if (fallbackNid == null && movie.id > 0) {
+                                try {
+                                    Api.Movie normal = Api.detail(movie.id);
+                                    if (normal != null && normal.episodes != null && !normal.episodes.isEmpty()) {
+                                        fallbackNid = normal.episodes.get(0).nid;
+                                    }
+                                } catch (Exception ignore) { }
+                            }
+                        }
+                        Api.Movie k4 = CmsApi.find4KByTitle(movie.name);
+                        if (k4 != null && k4.playUrlRaw != null && !k4.playUrlRaw.isEmpty()) {
+                            List<Api.Ep> eps = CmsApi.episodes(k4.playUrlRaw);
+                            if (!eps.isEmpty()) {
+                                // 回退源不能等于首选4K源首集，否则回退无意义
+                                if (fallbackNid != null && fallbackNid.equals(eps.get(0).nid)) fallbackNid = null;
+                                k4.episodes = eps;
+                                Api.debug("loadDetail quality=4K mode=" + qualityMode
+                                        + " src=" + k4.name + " hasFallback=" + (fallbackNid != null));
+                                return k4;
+                            }
+                        }
+                        Api.debug("loadDetail 4K not found, fallback普通 mode=" + qualityMode);
+                    }
                     if (cmsSiteUrl != null && !cmsSiteUrl.isEmpty()) {
+                        // 优先用卡片自带播放源（治本：绕开大 id 二次查询）
+                        if (carriedPlayUrl != null && !carriedPlayUrl.isEmpty()) {
+                            movie.playUrlRaw = carriedPlayUrl;
+                            movie.episodes = CmsApi.episodes(carriedPlayUrl);
+                            if (!movie.episodes.isEmpty()) return movie;
+                        }
+                        // 兜底：仍尝试按 id 查详情（老 CMS 片 id 在 int 范围内时可用）
                         CmsApi.Site site = new CmsApi.Site("采集站", cmsSiteUrl);
                         Api.Movie m = CmsApi.detail(site, movie.id);
                         if (m != null) {
@@ -885,6 +966,11 @@ public class DetailActivity extends FragmentActivity {
         i.putExtra("name", movie.name);
         i.putExtra("ep", ep.name);
         i.putExtra("pic", movie.pic);
+        // CMS 片（4K片库等）自带播放地址：透传给播放页本地建选集，
+        // 避免用巨量站大 id 去主站查详情失败导致 nids=null、播几秒就退出。
+        if (movie.playUrlRaw != null) i.putExtra("playUrlRaw", movie.playUrlRaw);
+        if (cmsSiteUrl != null) i.putExtra("cmsSiteUrl", cmsSiteUrl);
+        if (fallbackNid != null) i.putExtra("fallbackNid", fallbackNid);
         startActivity(i);
     }
 

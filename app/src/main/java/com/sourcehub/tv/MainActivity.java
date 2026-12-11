@@ -782,6 +782,9 @@ public class MainActivity extends FragmentActivity {
         hsvA = (HorizontalScrollView) secA.getChildAt(1);
         hsvA.setOnScrollChangeListener((v, sx, sy, osx, osy) -> maybeLoadMoreA());
 
+        // 电影 Tab：在「蓝光片库」之后插入「4K片库」——实时调用上游 CMS 4K 源库，不落地
+        if (ci == 0) add4KShelf();
+
         // 其余栏目：各用不同排序拉数据（高分/怀旧/最新/热度），按分类不同标题
         for (int d = 1; d < defs.length; d++) {
             addDataShelf(defs[d][0], catId, defs[d][1], defs[d][2], d);
@@ -794,6 +797,45 @@ public class MainActivity extends FragmentActivity {
             shelfA.setVisibility(View.VISIBLE);
             shelfB.setVisibility(View.VISIBLE);
         }
+    }
+
+    /** 4K片库：实时调用上游 CMS 4K 源库（search4K），精确过滤后竖版海报横滑行。
+     *  卡片自带 sourceUrl，点击详情/播放自动走 CMS 链路；失败或空则整行隐藏。 */
+    private void add4KShelf() {
+        final int seq = loadSeq;
+        final LinearLayout section = buildShelfRow("4K片库", false);
+        final LinearLayout row = (LinearLayout)
+                ((HorizontalScrollView) section.getChildAt(1)).getChildAt(0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(20);
+        shelfWrap.addView(section, lp);
+
+        TextView loading = new TextView(this);
+        loading.setText("4K 片库加载中…");
+        loading.setTextSize(11);
+        loading.setTextColor(C_TEXT3);
+        loading.setPadding(dp(8), dp(12), dp(8), dp(12));
+        row.addView(loading);
+
+        new AsyncTask<Void, Void, List<Api.Movie>>() {
+            @Override protected List<Api.Movie> doInBackground(Void... v) {
+                try { return CmsApi.search4K(20); }
+                catch (Exception e) {
+                    Api.debug("4K shelf fail " + e);
+                    return null;
+                }
+            }
+            @Override protected void onPostExecute(List<Api.Movie> list) {
+                if (seq != loadSeq) return;
+                row.removeAllViews();
+                if (list == null || list.isEmpty()) {
+                    section.setVisibility(View.GONE);
+                    return;
+                }
+                for (Api.Movie m : list) row.addView(buildPosterCard(m));
+                Api.debug("4K shelf ready n=" + list.size());
+            }
+        }.execute();
     }
 
     /** 数据栏目：异步按排序拉取，填充为竖版海报行 */
