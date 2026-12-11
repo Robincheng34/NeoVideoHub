@@ -1,0 +1,103 @@
+name: Release Build
+
+# 触发：打 v* 标签发版，或手动触发
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: '版本名（如 1.1.0）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      # 从 Secrets 还原 release 密钥库（本地 base64 后存入 Secrets，绝不入库）
+      - name: Restore release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.SOURCEHUB_KEYSTORE_B64 }}
+        run: |
+          mkdir -p app/keystore
+          echo "$KEYSTORE_B64" | base64 -d > app/keystore/sourcehub-release.jks
+          test -s app/keystore/sourcehub-release.jks || { echo "keystore empty"; exit 1; }
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      # 版本号：tag 优先（v1.1.0 → versionName 1.1.0, versionCode 用 run_number）
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ -n "${{ github.event.inputs.version_name }}" ]; then
+            VN="${{ github.event.inputs.version_name }}"
+          elif [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VN="${GITHUB_REF_NAME#v}"
+          else
+            VN=$(grep versionName version.properties | cut -d= -f2)
+          fi
+          VC=${{ github.run_number }}
+          echo "name=$VN" >> $GITHUB_OUTPUT
+          echo "code=$VC" >> $GITHUB_OUTPUT
+          echo "Version: $VN ($VC)"
+
+      # 注入签名与版本（环境变量优先级高于本地 properties，CI 无需提交任何密码文件）
+      - name: Build signed release
+        env:
+          SOURCEHUB_STORE_FILE: app/keystore/sourcehub-release.jks
+          SOURCEHUB_STORE_PASSWORD: ${{ secrets.SOURCEHUB_STORE_PASSWORD }}
+          SOURCEHUB_KEY_ALIAS: ${{ secrets.SOURCEHUB_KEY_ALIAS }}
+          SOURCEHUB_KEY_PASSWORD: ${{ secrets.SOURCEHUB_KEY_PASSWORD }}
+          SOURCEHUB_VERSION_CODE: ${{ steps.ver.outputs.code }}
+          SOURCEHUB_VERSION_NAME: ${{ steps.ver.outputs.name }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify signature
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          $ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs "$APK" \
+            | grep -E "Signer|SHA-256" | tee signature.txt
+
+      - name: Rename APK with version
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          OUT="NeoVideoHub-${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}-release.apk"
+          cp "$APK" "$OUT"
+          echo "APK_PATH=$OUT" >> $GITHUB_ENV
+
+      # 产物归档：APK + 签名指纹 + R8 mapping（便于线上崩溃栈反混淆）
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeoVideoHub-release-${{ steps.ver.outputs.name }}
+          path: |
+            ${{ env.APK_PATH }}
+            signature.txt
+            app/build/outputs/mapping/release/mapping.txt
+          retention-days: 90
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.APK_PATH }}
+          body_path: signature.txt
+          generate_release_notes: true

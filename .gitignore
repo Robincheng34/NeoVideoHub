@@ -25,5 +25,3 @@ app/build/outputs/mapping/
 .DS_Store
 Thumbs.db
 
-# GitHub Actions 工作流：本令牌无 workflow 权限，暂不入库（本地保留）
-.github/workflows/release.yml
