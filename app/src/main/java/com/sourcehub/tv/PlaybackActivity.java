@@ -2018,7 +2018,7 @@ public class PlaybackActivity extends AppCompatActivity {
                         android.content.ContentValues cv = new android.content.ContentValues();
                         cv.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name);
                         cv.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png");
-                        cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SourceHub");
+                        cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Neo video Hub");
                         android.net.Uri uri = getContentResolver().insert(
                                 android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
                         if (uri == null) return null;
@@ -2026,10 +2026,10 @@ public class PlaybackActivity extends AppCompatActivity {
                         if (out == null) return null;
                         bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
                         out.close();
-                        return "相册 / SourceHub";
+                        return "相册 / Neo video Hub";
                     }
                     java.io.File dir = new java.io.File(getExternalFilesDir(
-                            android.os.Environment.DIRECTORY_PICTURES), "SourceHub");
+                            android.os.Environment.DIRECTORY_PICTURES), "Neo video Hub");
                     if (!dir.exists() && !dir.mkdirs()) return null;
                     java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir, name));
                     bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);

@@ -58,7 +58,7 @@ public final class Api {
         String text = diagnosticLog(ctx);
         android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_SEND);
         i.setType("text/plain");
-        i.putExtra(android.content.Intent.EXTRA_SUBJECT, "Neo video 诊断日志");
+        i.putExtra(android.content.Intent.EXTRA_SUBJECT, "Neo video Hub 诊断日志");
         i.putExtra(android.content.Intent.EXTRA_TEXT, text.length() > 60000 ? text.substring(0, 60000) : text);
         return i;
     }
