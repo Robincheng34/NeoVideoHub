@@ -31,6 +31,8 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.C;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -1666,6 +1668,8 @@ public class PlaybackActivity extends AppCompatActivity {
                 return LiveSource.lastOrDefault(PlaybackActivity.this);
             }
             @Override protected void onPostExecute(LiveSource.Channel ch) {
+                // 退出后不再切台重建 player（退出残留声音的竞态根因之一）
+                if (isFinishing() || isDestroyed()) return;
                 if (ch == null) {
                     Toast.makeText(PlaybackActivity.this, "直播源加载失败", Toast.LENGTH_LONG).show();
                     return;
@@ -3212,6 +3216,8 @@ public class PlaybackActivity extends AppCompatActivity {
                 }
             }
             @Override protected void onPostExecute(Api.Source src) {
+                // 退出后 AsyncTask 回调不再重建 player（否则 onStop 已 release 又被拉起→后台出声）
+                if (isFinishing() || isDestroyed()) return;
                 if (src == null) {
                     Toast.makeText(PlaybackActivity.this, "播放源获取失败", Toast.LENGTH_LONG).show();
                     return;
@@ -3280,18 +3286,25 @@ public class PlaybackActivity extends AppCompatActivity {
                     // (minBuffer, maxBuffer, 起播缓冲, 重缓冲后起播缓冲)
                     .setBufferDurationsMs(buf[0], buf[1], buf[2], buf[3])
                     .build();
+            // 音频焦点治本：显式声明媒体用途并让 ExoPlayer 自动申请/释放 AudioFocus。
+            // 之前没设置=不申请焦点，直播/电影两个 player 生命周期重叠时系统不协调 → 混音。
+            AudioAttributes audioAttrs = new AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build();
             player = new ExoPlayer.Builder(this)
                     .setLoadControl(lc)
                     .setRenderersFactory(TvCodec.renderersFactory(this))
+                    .setAudioAttributes(audioAttrs, true)   // true=handleAudioFocus，抢占/让出焦点
                     .build();
             view.setPlayer(player);
             // 画质增强：按设备档位/场景挂载基础降噪管线（直播轻量、点播可强）
             qualityCtrl = new QualityController(getApplicationContext(), player, isLive);
             qualityCtrl.apply();
-            // 埋点 L4：渲染通路在管线初始化时写一次（effects_gl=有降噪，surface_direct=直通）
-            int enhLevel = QualitySettings.effectiveDenoise(
+            // 埋点 L4：渲染通路在管线初始化时写一次（用 anyActive，含直通设备判断，与实际管线一致）
+            boolean hasEffects = QualitySettings.anyActive(
                     getApplicationContext(), isLive, 0);
-            EnhanceMetrics.setRenderPath(enhLevel > 0 ? "effects_gl" : "surface_direct");
+            EnhanceMetrics.setRenderPath(hasEffects ? "effects_gl" : "surface_direct");
             player.addListener(new Player.Listener() {
                 @Override public void onPlaybackStateChanged(int state) {
                     if (isLive) trackFakeAliveOscillation(state);   // 假活震荡：短窗口反复 ready→buffering
@@ -3408,6 +3421,11 @@ public class PlaybackActivity extends AppCompatActivity {
             }
         } else {
             player.stop();
+        }
+        // 换源/换台治本：setMediaSource 前无条件 stop 一次，清空旧源缓冲与 AudioTrack，
+        // 杜绝「两个频道声音」的瞬态重叠（seek/续播场景 stop 也是幂等无害的）。
+        if (player != null) {
+            try { player.stop(); } catch (Exception ignore) {}
         }
         player.setMediaSource(src);
         player.prepare();
@@ -3545,6 +3563,11 @@ public class PlaybackActivity extends AppCompatActivity {
         ui.removeCallbacks(mReplayNetwork);
         speedBoosting = false;
         keyLongSpeed = false;
+        // 退出即作废所有携带旧代次的延迟回调（300ms换台/stall恢复等），
+        // 否则 onStop release 后迟到回调会 initPlayer 重建 player → 后台残留声音。
+        playToken++;
+        // 画质增强管线的 GLSL Effect 绑定在旧 player 上，随 player 一起释放。
+        if (qualityCtrl != null) { qualityCtrl.release(); qualityCtrl = null; }
         // 退出即停：先存进度再彻底释放播放器，避免后台继续播放/占用音频焦点
         if (player != null) {
             player.setPlaybackSpeed(1.0f);

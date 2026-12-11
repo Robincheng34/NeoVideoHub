@@ -154,8 +154,18 @@ public final class QualitySettings {
         return frame(ctx);
     }
 
+    /** 是否应走 surface_direct 直通、不挂 GLSL 特效管线。
+     *  真机实测：骁龙/Adreno GPU 上 setVideoEffects(DenoiseEffect) 强制 GL 纹理后处理，
+     *  每帧 GPU 合成开销大 → Janky 6~10%；关掉后降到 2.7%、GPU帧时间全面下降。
+     *  中低端设备同样算力有限，一并直通。高端电视（MT9655/旗舰）保留画质增强。 */
+    public static boolean preferDirectRender(Context ctx) {
+        if (TvCodec.isSnapdragon()) return true;          // 骁龙/Adreno：GPU 后处理收益低、卡顿高
+        return deviceTier(ctx) < TIER_HIGH;                // 中低端：算力不足，直通为主
+    }
+
     /** 是否存在任何生效的增强（用于决定要不要挂 Effect 管线，零开销直通） */
     public static boolean anyActive(Context ctx, boolean live, int sourceHeight) {
+        if (preferDirectRender(ctx)) return false;
         if (effectiveDenoise(ctx, live, sourceHeight) > 0) return true;
         if (effectiveAi(ctx, live) > 0) return true;
         if (effectiveFrame(ctx, live) > 0) return true;

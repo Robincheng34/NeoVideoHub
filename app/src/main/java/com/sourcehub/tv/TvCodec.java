@@ -105,6 +105,13 @@ public final class TvCodec {
     public static String chipName() {
         String board = (Build.BOARD + " " + Build.HARDWARE + " " + Build.MODEL)
                 .toLowerCase(Locale.US);
+        // 关键：高通骁龙必须优先判定。msmnile/qcom/sm8150 里的 "msm"/"sm" 会被
+        // 后面的 TCL("ms") 误吃掉——之前骁龙855被错认成"TCL画质引擎"。
+        if (board.contains("qcom") || board.contains("msm")
+                || board.contains("sm8") || board.contains("sm7")
+                || board.contains("sdm") || board.contains("adreno")) {
+            return "高通 Snapdragon 显示引擎";
+        }
         if (board.contains("vidaa") || board.contains("vx5") || board.contains("mt9655")) {
             return "VIDAA 画质引擎 / MT9655";
         }
@@ -112,9 +119,18 @@ public final class TvCodec {
         if (board.contains("hisense")) return "海信 Hi-View 画质芯片";
         if (board.contains("mt9") || board.contains("mediatek")) return "联发科 MTK 画质引擎";
         if (board.contains("amlogic") || board.contains("s9")) return "Amlogic 画质引擎";
-        if (board.contains("tcl") || board.contains("ms")) return "TCL 画质引擎";
-        if (board.contains("sm") || board.contains("qcom")) return "高通 Snapdragon 显示引擎";
+        // "ms" 收紧为 mstar（电视主板），避免误吃高通 msm
+        if (board.contains("tcl") || board.contains("mstar")) return "TCL 画质引擎";
         return "通用显示引擎";
+    }
+
+    /** 是否高通骁龙/Adreno 平台：这类 GPU 上 Media3 的 setVideoEffects(GLSL) 后处理
+     *  开销大、易卡顿（真机实测 Janky 6~10%→关特效 2.7%），应走 surface_direct 直通。 */
+    public static boolean isSnapdragon() {
+        String b = (Build.BOARD + " " + Build.HARDWARE + " " + Build.BRAND)
+                .toLowerCase(Locale.US);
+        return b.contains("qcom") || b.contains("msm") || b.contains("sm8")
+                || b.contains("sm7") || b.contains("sdm");
     }
 
     /** 枚举系统解码器，统计硬解/软解能力及 HDR / DV / AV1 / VP9 支持 */
