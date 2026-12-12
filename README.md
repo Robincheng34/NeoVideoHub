@@ -2,7 +2,7 @@
 
 > 一款面向 Android TV / 电视盒子的直播 + 点播客户端，采用 Leanback 风格设计，遥控器全程可操作，同时兼容手机触摸。
 >
-> 仓库：`Robincheng34/NeoVideoHub`（私有源码） · 下载镜像：`Robincheng34/NeoVideoHub-apk`（公开）
+> 源码仓库：`Robincheng34/NeoVideoHub`（公开） · 下载镜像：`Robincheng34/NeoVideoHub-apk`（公开）
 
 ---
 
@@ -37,15 +37,20 @@
 
 **直接下载最新 APK（公开镜像，免登录）：**
 
+| 设备 | 下载 |
+| --- | --- |
+| 32 位 SOC 电视（armeabi-v7a） | `NeoVideoHub-v1.1.0-32bit-armv7.apk` |
+| 64 位 / 通用（arm64 + armv7） | `NeoVideoHub-v1.1.0-32bit-universal.apk` |
+
 ```
-https://github.com/Robincheng34/NeoVideoHub-apk/releases/download/v1.1.0/NeoVideoHub-v1.1.0-release.apk
+https://github.com/Robincheng34/NeoVideoHub-apk/releases/download/v1.1.0/NeoVideoHub-v1.1.0-32bit-armv7.apk
 ```
 
 也可在 [NeoVideoHub-apk Releases](https://github.com/Robincheng34/NeoVideoHub-apk/releases) 页面下载。
 
-- 当前版本：**v1.1.0**（versionCode 2）
+- 当前版本：**v1.1.0**（versionCode 2，含 32 位 SOC 适配 + 遥控器整栏导航修复）
 - 包名：`com.sourcehub.tv`（保持不变，可覆盖安装，本地数据不丢）
-- 架构：`arm64-v8a` · 最低 Android 8.0（API 26）
+- 架构：`armeabi-v7a`（专版） / `arm64-v8a` + `armeabi-v7a`（通用版） · 最低 Android 8.0（API 26）
 - 安装方式：电视浏览器打开链接下载后安装 / U 盘拷贝安装 / `adb install -r`
 
 > 说明：应用图标名为 **Neo video Hub**；包名保留 `com.sourcehub.tv` 是为了覆盖升级不丢收藏、历史与直播源记忆。
@@ -79,7 +84,7 @@ CI：打 `v*` 标签或 Actions 手动触发 `Release Build`，自动构建签�
 
 - **语言/框架**：Java 17 · AndroidX · Android TV Leanback
 - **播放器**：Media3 (ExoPlayer) 1.5.1，HLS / Progressive，硬解优先 + FFmpeg 软解兜底
-- **原生层**：C++ / CMake（ncnn AI 推理、降噪），arm64-v8a
+- **原生层**：C++ / CMake（ncnn AI 推理、降噪），arm64-v8a + armeabi-v7a（32 位低配走直渲、关 AI 超分）
 - **数据源**：私有签名 CMS 接口 + 公开 Apple CMS 采集站（实时检索，不落地片库）+ M3U 直播订阅
 
 主要模块位于 `app/src/main/java/com/sourcehub/tv/`，核心类：
@@ -102,4 +107,4 @@ CI：打 `v*` 标签或 Actions 手动触发 `Release Build`，自动构建签�
 
 ---
 
-*最后更新：2026-12-11 · v1.1.0*
+*最后更新：2026-12-12 · v1.1.0（源码开源 + 32 位适配）*
