@@ -880,11 +880,27 @@ public class DetailActivity extends FragmentActivity {
         java.util.List<Api.Ep> eps = new java.util.ArrayList<>(raw);
         if (epDesc) java.util.Collections.reverse(eps);
         if (selectedEp == null) selectedEp = eps.get(0);
-        // 画质标签：主站播放时按分辨率自动取最高（含 4K）；采集站按分组画质优选
+        // 画质标签：证据优先——解码实测 / 主清单分辨率才是真值，揭穿"标称4K实则1080p"。
+        // 无证据时不拿标题推断 4K，只说「未证实4K」；播过一次即回填实测，下次进来就准。
         boolean cmsSource = movie.playUrlRaw != null && !movie.playUrlRaw.isEmpty();
         String netQ = NetworkQuality.label(NetworkQuality.maxResolution(this));
-        epCount.setText("全 " + eps.size() + " 集  ·  网络画质 " + netQ
-                + "  ·  " + (cmsSource ? CmsApi.qualityLabel(movie.playUrlRaw) : "按网络自适应"));
+        String vUrl = QualityVerdict.firstUrl(movie.playUrlRaw);
+        boolean claims = QualityVerdict.claims4K(movie.name);
+        String vTag = claims ? QualityVerdict.honest4KTag(this, vUrl, movie.name) : "";
+        String sourceQ;
+        if ("真4K".equals(vTag)) {
+            sourceQ = "真4K（已证实）";
+        } else if (!vTag.isEmpty() && !"未证实4K".equals(vTag)) {
+            sourceQ = vTag;                       // 实测1080P·标4K / 清单1080P·标4K
+        } else if ("未证实4K".equals(vTag)) {
+            sourceQ = "未证实4K（起播后以实测为准）";
+        } else {
+            String lbl = cmsSource ? CmsApi.qualityLabel(movie.playUrlRaw) : "按网络自适应";
+            // 分组名字写 4K 也只是上游标称，未播过之前同样不当作事实
+            sourceQ = "4K".equals(lbl) ? "标4K（未证实）" : lbl;
+        }
+        epCount.setText("全 " + eps.size() + " 集  ·  网络画质 " + netQ + "  ·  " + sourceQ);
+        epCount.setTextColor(!vTag.isEmpty() && !"真4K".equals(vTag) ? 0xFFE0A94A : C_TEXT3);
         // 按可用宽度计算选集列数，防止选集行溢出右侧被裁切
         int screenW = getResources().getDisplayMetrics().widthPixels;
         int safeH = Ui.safeMarginH(this, 48);

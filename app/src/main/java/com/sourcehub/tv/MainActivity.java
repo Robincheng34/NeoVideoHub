@@ -832,10 +832,35 @@ public class MainActivity extends FragmentActivity {
                     section.setVisibility(View.GONE);
                     return;
                 }
-                for (Api.Movie m : list) row.addView(buildPosterCard(m));
-                Api.debug("4K shelf ready n=" + list.size());
+                // 按证据分级排序：证实真4K → 待播放证实 → 实测非4K（不删片，只是把靠得住的排前）
+                java.util.Collections.sort(list, (a, b) ->
+                        Integer.compare(rank4K(b), rank4K(a)));
+                int nReal = 0, nFake = 0, nUnknown = 0;
+                for (Api.Movie m : list) {
+                    int g = rank4K(m);
+                    if (g == 2) nReal++;
+                    else if (g == 0) nFake++;
+                    else nUnknown++;
+                    row.addView(buildPosterCard(m));
+                }
+                // 标题如实反映证据情况，不再笼统自称一片「4K」
+                if (section.getChildAt(0) instanceof TextView) {
+                    StringBuilder sb = new StringBuilder("4K片库");
+                    if (nReal > 0) sb.append("  ·  真4K ").append(nReal);
+                    if (nFake > 0) sb.append("  ·  实测非4K ").append(nFake);
+                    if (nUnknown > 0) sb.append("  ·  待播放证实 ").append(nUnknown);
+                    ((TextView) section.getChildAt(0)).setText(sb);
+                }
+                Api.debug("4K shelf ready n=" + list.size()
+                        + " real=" + nReal + " fake=" + nFake + " unknown=" + nUnknown);
             }
         }.execute();
+    }
+
+    /** 4K片库排序权重：2=证实真4K，1=暂无证据，0=实测非4K（噱头源垫底） */
+    private int rank4K(Api.Movie m) {
+        int g = QualityVerdict.grade(this, QualityVerdict.firstUrl(m.playUrlRaw), m.name);
+        return g == QualityVerdict.GRADE_4K ? 2 : g == QualityVerdict.GRADE_UNKNOWN ? 1 : 0;
     }
 
     /** 数据栏目：异步按排序拉取，填充为竖版海报行 */
@@ -992,9 +1017,22 @@ public class MainActivity extends FragmentActivity {
         item.addView(title, tLp);
 
         TextView meta = new TextView(this);
-        meta.setText(shortYear(m.year));
+        // 实测标注：揭穿"标称4K实则1080p"。只信解码实测/清单证据，不用标题推断，避免误导
+        String vUrl = QualityVerdict.firstUrl(m.playUrlRaw);
+        if (vUrl.isEmpty() && m.sourceUrl != null && m.sourceUrl.startsWith("http")) vUrl = m.sourceUrl;
+        String tag4K = QualityVerdict.claims4K(m.name)
+                ? QualityVerdict.honest4KTag(this, vUrl, m.name) : "";
+        if ("真4K".equals(tag4K)) {
+            meta.setText("真4K · " + shortYear(m.year));
+            meta.setTextColor(0xFF5BC08A);           // 绿=证据证实的真4K
+        } else if (tag4K.isEmpty()) {
+            meta.setText(shortYear(m.year));
+            meta.setTextColor(C_TEXT2);
+        } else {
+            meta.setText(tag4K);                     // 实测1080P·标4K / 未证实4K
+            meta.setTextColor(tag4K.startsWith("未证实") ? C_TEXT3 : 0xFFE0A94A);
+        }
         meta.setTextSize(9.5f);
-        meta.setTextColor(C_TEXT2);
         meta.setMaxLines(1);
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(dp(116), -2);
         mLp.topMargin = dp(2);

@@ -92,6 +92,8 @@ public class PlaybackActivity extends AppCompatActivity {
     private String[] nids;
     private int epIndex = 0;
     private int vodRetry = 0;   // 点播单集原地重试计数：源抖动时先重试当前源，消掉再换集/退出
+    private String gpuFailUrl;  // 本机 GPU 无法渲染（帧处理失败）的码流，同源不反复重试
+    private int gpuFailCount;
     private String fallbackNid;  // 智能档：4K源播放失败时回退的普通源URL
     private boolean fallbackUsed; // 本集是否已回退过普通源（防循环）
     private String vodName, vodPic, epName;
@@ -524,6 +526,13 @@ public class PlaybackActivity extends AppCompatActivity {
         s.setSpan(new QualityBadgeSpan(getResources().getDisplayMetrics().density),
                 start, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         titleView.setText(s);
+    }
+
+    /** 点播真实分辨率证据回填（解码高度 / 轨道声明高度）：按「码流地址 + 片名」双键写入，
+     *  直播频道不适用（同一流会随时变），也不拿它污染点播条目判定。 */
+    private void recordVodEvidence(int height) {
+        if (isLive || height <= 0) return;
+        QualityVerdict.recordDecoded(PlaybackActivity.this, currentUrl, vodName, height);
     }
 
     /** 按实际解码画面高度判定画质：播放中分辨率每次变化都即时刷新标签 */
@@ -2405,7 +2414,10 @@ public class PlaybackActivity extends AppCompatActivity {
             if (video != null) break;
         }
         if (video == null) return;
-        if (video.height > 0) updateQualityLabel(video.height);
+        if (video.height > 0) {
+            recordVodEvidence(video.height);   // 轨道声明高度：起播即可拿到的真实码流分辨率
+            updateQualityLabel(video.height);
+        }
         TvCodec.Decision r = TvCodec.decide(this, video, codecDevice);
         buildCodecOsd();
         codecOsd.setText(r.tip);
@@ -3154,8 +3166,9 @@ public class PlaybackActivity extends AppCompatActivity {
     }
 
     /** 拉取 m3u8 主清单解析 RESOLUTION=宽x高，返回最高档垂直分辨率；
-     *  媒体清单（无主档信息）或网络失败返回 0，由调用方退回文字推断。
-     *  仅读清单头 120 行、超时收紧，保证不拖慢起播。 */
+     *  媒体清单（无主档信息）或网络失败返回 0。
+     *  兼容属性换行与大小写写法：按文本流扫描 RESOLUTION，遇到首个非注释行（分片地址）即停，
+     *  最多读 64KB，保证不拖慢起播。 */
     private static int probeM3u8Height(String url) {
         java.net.HttpURLConnection c = null;
         try {
@@ -3163,21 +3176,28 @@ public class PlaybackActivity extends AppCompatActivity {
             c.setConnectTimeout(2500);
             c.setReadTimeout(3000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 12; TV)");
-            java.io.BufferedReader br = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(c.getInputStream(), "UTF-8"), 16384);
-            int best = 0;
-            String line;
-            int maxLines = 120;
-            java.util.regex.Pattern resP = java.util.regex.Pattern.compile("RESOLUTION=(\\d+)x(\\d+)");
-            while ((line = br.readLine()) != null && maxLines-- > 0) {
-                if (line.startsWith("#EXT-X-STREAM-INF")) {
-                    java.util.regex.Matcher m = resP.matcher(line);
-                    if (m.find()) best = Math.max(best, Integer.parseInt(m.group(2)));
-                } else if (line.startsWith("#EXTINF") || line.startsWith("#EXT-X-TARGETDURATION")) {
-                    break;   // 已进入媒体清单正文，不会再有主档分辨率
-                }
+            java.io.InputStream in = c.getInputStream();
+            java.util.regex.Pattern resP = java.util.regex.Pattern.compile(
+                    "RESOLUTION=(\\d{2,5})x(\\d{2,5})", java.util.regex.Pattern.CASE_INSENSITIVE);
+            byte[] buf = new byte[8192];
+            StringBuilder sb = new StringBuilder(65536);
+            boolean manifestOnly = true;
+            int total = 0, n;
+            while (manifestOnly && total < 65536 && (n = in.read(buf)) > 0) {
+                total += n;
+                sb.append(new String(buf, 0, n, "UTF-8"));
+                // 一旦进入分片列表就不再有主档分辨率，停住省流量
+                int body = sb.indexOf("\n#EXTINF");
+                if (body < 0) body = sb.indexOf("\n#EXT-X-TARGETDURATION");
+                if (body >= 0) { sb.setLength(body); manifestOnly = false; }
             }
-            br.close();
+            in.close();
+            int best = 0;
+            java.util.regex.Matcher m = resP.matcher(sb);
+            while (m.find()) {
+                int h = Integer.parseInt(m.group(2));
+                if (h > best) best = h;
+            }
             return best;
         } catch (Exception e) {
             return 0;
@@ -3198,12 +3218,12 @@ public class PlaybackActivity extends AppCompatActivity {
                     direct.url = nid;
                     // 真实画质优先：拉 m3u8 主清单解析 RESOLUTION，杜绝"文字标 4K 实际 1080"的噱头源
                     int real = probeM3u8Height(nid);
-                    if (real <= 0) {
-                        // 清单无分辨率信息时退回地址特征推断（4K/2160 → 2160）
-                        String u = nid.toLowerCase();
-                        boolean q4k = nid.contains("4K") || nid.contains("2160") || u.contains("4k") || u.contains("2160");
-                        real = q4k ? 2160 : 0;
+                    if (real > 0) {
+                        // 清单证据落库（不会覆盖已有的解码实测），下次进片库即可如实标注
+                        QualityVerdict.recordManifest(PlaybackActivity.this, nid, null, real);
                     }
+                    // 清单无分辨率信息时不再用标题/地址字样推断 2160——那正是"4K片库骗人"的源头。
+                    // 宁可起播前不预显示画质（首帧 onVideoSizeChanged 会立刻给出真值），也不虚标 4K。
                     direct.resolution = real;
                     direct.name = real >= 2100 ? "4K" : real >= 1400 ? "2K" : "在线播放";
                     Api.debug("cms probe height=" + real + " " + nid);
@@ -3353,11 +3373,36 @@ public class PlaybackActivity extends AppCompatActivity {
                     if (ec.contains("VIDEO_FRAME_PROCESSING")
                             && !QualitySettings.gpuEffectUnsupported(PlaybackActivity.this)) {
                         QualitySettings.markGpuEffectUnsupported(PlaybackActivity.this);
+                        gpuFailUrl = currentUrl; gpuFailCount = 1;   // 同源再失败一次即熔断，不黑屏打转
                         Api.debug("GPU effects unsupported detected -> switch to direct render permanently");
                         Toast.makeText(PlaybackActivity.this, "已适配本机GPU：关闭画质增强以保证流畅", Toast.LENGTH_SHORT).show();
                         // 重建 player（LoadControl/renderers 需重新应用直通），重播当前源
                         replayWithDirectRender();
                         return;
+                    }
+                    // 【本机渲染不兼容熔断】同一码流反复帧处理失败（如老 Adreno 不支持
+                    // BT.2020 PQ 输出），继续重试只会黑屏打转——放弃该源，转普通源或下一集。
+                    if (ec.contains("VIDEO_FRAME_PROCESSING")) {
+                        if (currentUrl != null && currentUrl.equals(gpuFailUrl)) gpuFailCount++;
+                        else { gpuFailUrl = currentUrl; gpuFailCount = 1; }
+                        if (gpuFailCount >= 2) {
+                            Api.debug("device cannot render this stream (frame fail x"
+                                    + gpuFailCount + ") -> give up this source");
+                            gpuFailCount = 0;
+                            vodRetry = 0;
+                            if (fallbackNid != null && !fallbackUsed) {
+                                fallbackUsed = true;
+                                Api.debug("smart fallback to normal source: " + fallbackNid);
+                                ui.postDelayed(() -> {
+                                    if (!isFinishing() && !isDestroyed()) prepare(fallbackNid);
+                                }, 400);
+                                return;
+                            }
+                            Toast.makeText(PlaybackActivity.this,
+                                    "本机GPU无法渲染该HDR片源，已跳过", Toast.LENGTH_SHORT).show();
+                            nextEpisode();
+                            return;
+                        }
                     }
                     // 智能档：4K源本机不兼容(帧处理/解码失败)时，回退普通源一次。
                     boolean incompatible = ec.contains("VIDEO_FRAME_PROCESSING")
@@ -3399,6 +3444,9 @@ public class PlaybackActivity extends AppCompatActivity {
                     paintDock();
                 }
                 @Override public void onVideoSizeChanged(androidx.media3.common.VideoSize size) {
+                    // 实测回填：真实解码高度是唯一权威，按「片名+码流地址」双键存下来，
+                    // 供片库/详情如实标注，揭穿"标称4K实则1080p"
+                    recordVodEvidence(size.height);
                     // HLS 自适应/换源导致的分辨率变化，在这里第一时间反映到片名后的画质标签
                     updateQualityLabel(size.height);
                     // 片源真实高度回报：降噪强度按分辨率自适应（1080P+ 降档防发雾）
