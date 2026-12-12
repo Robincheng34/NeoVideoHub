@@ -118,10 +118,10 @@ public class DetailActivity extends FragmentActivity {
         actShell.postDelayed(() -> { if (actShell != null) { actShell.requestFocus(); paintActions(); moveActLens(false); } }, 500);
     }
 
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    private int dp(int v) { return Ui.dp(this, v); }
 
     /** 浮点 dp，用于字号 */
-    private float dpF(double v) { return (float) (v * getResources().getDisplayMetrics().density); }
+    private float dpF(double v) { return Ui.dpF(this, v); }
 
     private static String shortYear(String y) {
         if (y == null || y.isEmpty()) return "";

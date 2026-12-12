@@ -224,7 +224,7 @@ public class KidsActivity extends FragmentActivity {
         return d;
     }
 
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    private int dp(int v) { return Ui.dp(this, v); }
 
     private void loadPoster(final PosterFitView pv, final String url) {
         if (url == null || url.isEmpty()) return;

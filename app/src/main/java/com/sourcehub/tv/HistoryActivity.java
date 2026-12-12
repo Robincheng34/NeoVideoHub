@@ -435,8 +435,8 @@ LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(dp(56), dp(30))
         }
     }
 
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
-    private float dpF(double v) { return (float) (v * getResources().getDisplayMetrics().density); }
+    private int dp(int v) { return Ui.dp(this, v); }
+    private float dpF(double v) { return Ui.dpF(this, v); }
 
     private void loadPoster(final PosterFitView pv, final String url) {
         if (url == null || url.isEmpty()) return;

@@ -38,8 +38,7 @@ public final class Api {
         } catch (Exception ignored) {}
     }
 
-    /** 读取运行日志，无日志返回空串 */
-    public static String readLog() {
+    /** 读取运行日志，无日志返回空串 */    public static String readLog() {
         if (appContext == null) return "";
         StringBuilder sb = new StringBuilder();
         try {
@@ -51,6 +50,31 @@ public final class Api {
             br.close();
         } catch (Exception ignore) { }
         return sb.toString();
+    }
+
+    /**
+     * 存储紧张时自清理（TCL x32a0 内置 11GB 只剩 2.0GB 可用）。
+     * 只删可再生物：诊断/崩溃日志、详情缓存。模型与收藏历史不动。
+     */
+    public static void trimStorageIfNeeded() {
+        if (appContext == null) return;
+        try {
+            java.io.File files = appContext.getFilesDir();
+            long free = files.getUsableSpace();
+            if (free >= 400L * 1024 * 1024) return;
+            long before = free;
+            String[] logs = {"debug.log", "crash.log"};
+            for (String n : logs) {
+                java.io.File f = new java.io.File(files, n);
+                if (f.length() > 64L * 1024) f.renameTo(new java.io.File(files, n + ".1"));
+            }
+            java.io.File[] prefs = new java.io.File(appContext.getApplicationInfo().dataDir, "shared_prefs").listFiles();
+            if (prefs != null) {
+                for (java.io.File p : prefs)
+                    if (p.getName().contains("detail_cache")) p.delete();
+            }
+            debug("storage tight -> trim free=" + (before >> 20) + "MB->" + (files.getUsableSpace() >> 20) + "MB");
+        } catch (Exception ignore) { }
     }
 
     /** 导出诊断日志（运行日志 + 崩溃日志）为系统分享意图 */

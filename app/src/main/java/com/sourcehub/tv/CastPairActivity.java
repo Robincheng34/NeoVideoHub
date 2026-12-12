@@ -216,9 +216,7 @@ public class CastPairActivity extends Activity {
             addView(t, new LinearLayout.LayoutParams(-1, -2));
         }
 
-        private float dpF(android.content.Context ctx, double v) {
-            return (float) (v * ctx.getResources().getDisplayMetrics().density);
-        }
+        private float dpF(android.content.Context ctx, double v) { return Ui.dpF(ctx, v); }
     }
 
     /** 步骤卡：三步完成连接 */
@@ -412,9 +410,9 @@ public class CastPairActivity extends Activity {
         return false;
     }
 
-    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    private int dp(float v) { return Ui.dp(this, v); }
 
-    private float dpF(double v) { return (float) (v * getResources().getDisplayMetrics().density); }
+    private float dpF(double v) { return Ui.dpF(this, v); }
 
     private GradientDrawable rounded(int color, float r) {
         GradientDrawable d = new GradientDrawable();

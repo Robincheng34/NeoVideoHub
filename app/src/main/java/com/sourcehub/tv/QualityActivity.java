@@ -314,6 +314,6 @@ public class QualityActivity extends Activity {
         return d;
     }
 
-    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private float dpF(float v) { return v * getResources().getDisplayMetrics().density; }
+    private int dp(float v) { return Ui.dp(this, v); }
+    private float dpF(float v) { return Ui.dpF(this, v); }
 }

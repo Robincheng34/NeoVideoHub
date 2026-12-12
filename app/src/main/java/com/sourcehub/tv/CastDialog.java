@@ -245,7 +245,7 @@ public class CastDialog extends Dialog {
         mStatus.setText("正在 " + mSelected.name + " 上播放 · 可用下方遥控");
     }
 
-    private int dp(float v) { return Math.round(v * mCtx.getResources().getDisplayMetrics().density); }
+    private int dp(float v) { return Ui.dp(mCtx, v); }
 
     private GradientDrawable rounded(int color, float r) {
         GradientDrawable d = new GradientDrawable();

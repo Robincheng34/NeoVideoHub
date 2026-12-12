@@ -107,13 +107,24 @@ public class MainActivity extends FragmentActivity {
         View focusDot;
     }
 
-    private static final LruCache<String, Bitmap> POSTER_CACHE = new LruCache<>(16 * 1024 * 1024);
+    private static final LruCache<String, Bitmap> POSTER_CACHE = new LruCache<>(posterCacheBytes());
+
+    /** 海报缓存预算：按本进程堆上限自适应。
+     *  32 位电视（如 2GB 内存的 TCL x32a0）堆上限往往只有 64~128MB，
+     *  固定 16MB 缓存加几屏海报就会顶到 OOM / 被 LMK 杀，这里按上限的 1/12~1/8 收。*/
+    private static int posterCacheBytes() {
+        long max = Runtime.getRuntime().maxMemory();
+        int div = max < 96L * 1024 * 1024 ? 12 : 8;
+        return (int) Math.max(3L * 1024 * 1024, Math.min(max / div, 16L * 1024 * 1024));
+    }
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Ui.setup(this);
         Api.appContext = getApplicationContext();
         Api.debug("app start (tvOS)");
+        Ui.logProfile(this);              // 32/64 位、density、内存存储余量：排障一眼可辨
+        Api.trimStorageIfNeeded();        // 小存储电视（TCL 仅剩 2GB）先回收可再生缓存
         // 启动即后台预载直播频道列表：进直播秒开（避免点开直播再等 14 秒拉源合并）
         new Thread(() -> LiveSource.load(), "live-prefetch").start();
 
@@ -143,7 +154,7 @@ public class MainActivity extends FragmentActivity {
         AuraView aura = new AuraView(this);
         rootFrame.addView(aura, new FrameLayout.LayoutParams(-1, -1));
 
-        pageScroll = new ScrollView(this);
+        pageScroll = new TvScrollView(this);
         pageScroll.setFillViewport(true);
         pageScroll.setVerticalScrollBarEnabled(false);
         pageScroll.setClipChildren(false);
@@ -156,7 +167,8 @@ public class MainActivity extends FragmentActivity {
         content.setClipChildren(false);
         content.setClipToPadding(false);
         // 水平方向通栏（各分区自行设安全留白，让横向 Shelf 滚动和聚焦放大不被 48dp 隐形边切割）
-        content.setPadding(0, dp(96), 0, dp(88));
+        // 底部留白要小：否则滚到底时最后一栏标题会被悬浮顶栏压住，还会多出一条空白
+        content.setPadding(0, dp(96), 0, dp(20));
         pageScroll.addView(content, new ScrollView.LayoutParams(-1, -2));
         rootFrame.addView(pageScroll, new FrameLayout.LayoutParams(-1, -1));
 
@@ -169,10 +181,10 @@ public class MainActivity extends FragmentActivity {
         setContentView(rootFrame);
     }
 
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    private int dp(int v) { return Ui.dp(this, v); }
 
     /** 浮点 dp，用于字号 */
-    private float dpF(double v) { return (float) (v * getResources().getDisplayMetrics().density); }
+    private float dpF(double v) { return Ui.dpF(this, v); }
 
     private static String shortYear(String year) {
         if (year == null || year.isEmpty()) return "";
@@ -745,9 +757,10 @@ public class MainActivity extends FragmentActivity {
         row.setClipToPadding(false);
         hsv.addView(row, new HorizontalScrollView.LayoutParams(-2, -2));
 
-        // 高度必须按 dp 给足卡片实际高度（海报 174dp + 标题/简介 ~55dp + 内边距/放大余量）
-        // 旧代码 Math.min(dp(274), screenH*0.42) 在手机上取了物理像素比例值导致底部被切
-        int rowH = dp(286);
+        // 高度按卡片实际高度给足：海报 174 + 文案 ~46 + 内边距 10 = ~221dp，
+        // 再留 1.06 倍放大的溢出余量与上下 padding。旧值 286dp 会在每栏底部留下 ~47dp 死白，
+        // 让「一屏只装得下一栏」，遥控器上下键因此跨栏失稳。
+        int rowH = dp(252);
         LinearLayout.LayoutParams hsvLp = new LinearLayout.LayoutParams(-1, rowH);
         hsvLp.topMargin = dp(8);
         section.addView(hsv, hsvLp);
@@ -1205,6 +1218,20 @@ public class MainActivity extends FragmentActivity {
     }
 
     private long lastBackTs;
+    @Override public boolean dispatchKeyEvent(KeyEvent ev) {
+        // 遥控器上下键：整栏对齐导航。系统默认只会「把下一个可聚焦控件推进视口」，
+        // 栏高接近视口高时会跨栏、回退、最整卡在半屏空白处。
+        if (ev.getAction() == KeyEvent.ACTION_DOWN && pageScroll instanceof TvScrollView) {
+            TvScrollView tv = (TvScrollView) pageScroll;
+            int kc = ev.getKeyCode();
+            if (kc == KeyEvent.KEYCODE_DPAD_DOWN && tv.navShelf(1)) return true;
+            if (kc == KeyEvent.KEYCODE_DPAD_UP && tv.navShelf(-1)) return true;
+            if (kc == KeyEvent.KEYCODE_PAGE_DOWN && tv.pageScrollBy(1)) return true;
+            if (kc == KeyEvent.KEYCODE_PAGE_UP && tv.pageScrollBy(-1)) return true;
+        }
+        return super.dispatchKeyEvent(ev);
+    }
+
     @Override public void onBackPressed() {
         if (filterOverlay != null && filterOverlay.getVisibility() == View.VISIBLE) {
             closeFilterPanel();
@@ -1557,6 +1584,11 @@ public class MainActivity extends FragmentActivity {
             while (o.outWidth / (sample * 2) >= targetW) sample *= 2;
             BitmapFactory.Options o2 = new BitmapFactory.Options();
             o2.inSampleSize = sample;
+            // 低内存 / 32 位机型用 RGB_565：海报无透明通道，内存直接省一半
+            if (Api.appContext != null && Ui.isMemTight(Api.appContext)) {
+                o2.inPreferredConfig = Bitmap.Config.RGB_565;
+                o2.inDither = true;
+            }
             return BitmapFactory.decodeByteArray(data, 0, data.length, o2);
         } catch (Exception e) {
             return null;

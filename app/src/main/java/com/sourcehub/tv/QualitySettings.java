@@ -74,8 +74,11 @@ public final class QualitySettings {
 
     /** 设备是否具备运行 ncnn AI 层的最低门槛：高端档 + Vulkan 1.0+ + 未被运行时守卫关闭。
      *  MT9655/mt5877 等芯片 ncnn-Vulkan 在 load_model 阶段挂死（实测），
-     *  由 AiRuntimeGuard 黑名单拦截，避免用户开启后卡死。 */
+     *  由 AiRuntimeGuard 黑名单拦截，避免用户开启后卡死。
+     *  32 位机型一律不走 AI 超分：进程地址空间与堆上限受限，
+     *  入口级 Mali（G31/G57）在 1080p 逐帧推理也远跟不上实时。*/
     public static boolean aiCapable(Context ctx) {
+        if (Ui.is32Bit()) return false;
         if (!AiRuntimeGuard.canUseAiSuperRes(ctx)) return false;
         return deviceTier(ctx) == TIER_HIGH && vulkanVersion(ctx) >= 0x00400000;
     }
@@ -180,6 +183,9 @@ public final class QualitySettings {
     public static boolean preferDirectRender(Context ctx) {
         if (gpuEffectUnsupported(ctx)) return true;   // 运行时已判定不支持 → 永久直通
         if (isLegacyAdreno()) return true;            // 已知老 Adreno → 预置直通
+        // 32 位进程（Amlogic T962/T972 等老电视）：入口级 Mali + 小地址空间，
+        // 逐帧 GLSL 特效既跑不动也容易在 BT.2020 输出上碰壁，默认直通。
+        if (Ui.is32Bit()) return true;
         if (!TvCodec.isSnapdragon() && deviceTier(ctx) < TIER_HIGH) return true; // 非骁龙中低端
         return false;                                 // 其余(含新骁龙旗舰/高端TV)默认尝试特效
     }

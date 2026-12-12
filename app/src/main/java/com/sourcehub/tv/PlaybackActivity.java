@@ -499,7 +499,7 @@ public class PlaybackActivity extends AppCompatActivity {
     }
 
     // ================= 控制坞 =================
-    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    private int dp(float v) { return Ui.dp(this, v); }
 
     /** 圆角纯色背景 */
     private android.graphics.drawable.GradientDrawable roundedBg(int color, float radiusDp) {
@@ -508,7 +508,7 @@ public class PlaybackActivity extends AppCompatActivity {
         d.setCornerRadius(dp(radiusDp));
         return d;
     }
-    private float dpF(double v) { return (float) (v * getResources().getDisplayMetrics().density); }
+    private float dpF(double v) { return Ui.dpF(this, v); }
 
     // ================= 片名后的实时画质标签（真实解码高度：4K/2K/1080P/816P...）=================
     private void setBaseTitle(String name) {
@@ -523,7 +523,7 @@ public class PlaybackActivity extends AppCompatActivity {
         String label = qualityDisplayLabel(shownQualityRes);
         SpannableString s = new SpannableString(name + "  " + label);
         int start = name.length() + 2;
-        s.setSpan(new QualityBadgeSpan(getResources().getDisplayMetrics().density),
+        s.setSpan(new QualityBadgeSpan(getResources().getDisplayMetrics().density * Ui.dpScale()),
                 start, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         titleView.setText(s);
     }
