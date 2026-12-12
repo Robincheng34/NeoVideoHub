@@ -43,7 +43,7 @@
 | 64 位 / 通用（arm64 + armv7） | `NeoVideoHub-v1.1.0-32bit-universal.apk` |
 
 ```
-https://github.com/Robincheng34/NeoVideoHub-apk/releases/download/v1.1.0/NeoVideoHub-v1.1.0-32bit-armv7.apk
+https://github.com/Robincheng34/NeoVideoHub-apk/releases/download/v1.1.0-32bit/NeoVideoHub-v1.1.0-32bit-armv7.apk
 ```
 
 也可在 [NeoVideoHub-apk Releases](https://github.com/Robincheng34/NeoVideoHub-apk/releases) 页面下载。
