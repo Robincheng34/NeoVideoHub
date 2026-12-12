@@ -154,13 +154,34 @@ public final class QualitySettings {
         return frame(ctx);
     }
 
-    /** 是否应走 surface_direct 直通、不挂 GLSL 特效管线。
-     *  真机实测：骁龙/Adreno GPU 上 setVideoEffects(DenoiseEffect) 强制 GL 纹理后处理，
-     *  每帧 GPU 合成开销大 → Janky 6~10%；关掉后降到 2.7%、GPU帧时间全面下降。
-     *  中低端设备同样算力有限，一并直通。高端电视（MT9655/旗舰）保留画质增强。 */
+    // ============ GPU 特效能力运行时自适应（不按"是不是骁龙"一刀切）============
+    // 实测：骁龙8至尊(Adreno 830)能正常处理 BT.2020 PQ 特效(强制level=2播HDR零错误)；
+    // 只有老 Adreno(如 SM8150/Adreno 640)才 GLSL 帧处理失败。故改为:
+    // 主=运行时探测(默认开特效,真失败才降级并记住); 备=已知老型号预置直通。
+    private static final String K_GPU_EFFECT_UNSUPPORTED = "gpu_effect_unsupported";
+
+    public static boolean gpuEffectUnsupported(Context ctx) {
+        return p(ctx).getBoolean(K_GPU_EFFECT_UNSUPPORTED, false);
+    }
+
+    public static void markGpuEffectUnsupported(Context ctx) {
+        p(ctx).edit().putBoolean(K_GPU_EFFECT_UNSUPPORTED, true).apply();
+    }
+
+    /** 已知老 Adreno(GLSL 帧处理不支持 HDR/BT.2020)，预置直通避免首播崩一次 */
+    private static boolean isLegacyAdreno() {
+        String b = (android.os.Build.BOARD + " " + android.os.Build.HARDWARE + " "
+                + android.os.Build.MODEL).toLowerCase(java.util.Locale.ROOT);
+        return b.contains("sm8150") || b.contains("sm8250") || b.contains("sm8350")
+                || b.contains("msmnile") || b.contains("msm8998");
+    }
+
+    /** 是否应走 surface_direct 直通、不挂 GLSL 特效管线 */
     public static boolean preferDirectRender(Context ctx) {
-        if (TvCodec.isSnapdragon()) return true;          // 骁龙/Adreno：GPU 后处理收益低、卡顿高
-        return deviceTier(ctx) < TIER_HIGH;                // 中低端：算力不足，直通为主
+        if (gpuEffectUnsupported(ctx)) return true;   // 运行时已判定不支持 → 永久直通
+        if (isLegacyAdreno()) return true;            // 已知老 Adreno → 预置直通
+        if (!TvCodec.isSnapdragon() && deviceTier(ctx) < TIER_HIGH) return true; // 非骁龙中低端
+        return false;                                 // 其余(含新骁龙旗舰/高端TV)默认尝试特效
     }
 
     /** 是否存在任何生效的增强（用于决定要不要挂 Effect 管线，零开销直通） */

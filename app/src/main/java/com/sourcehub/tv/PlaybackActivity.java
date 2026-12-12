@@ -3347,6 +3347,18 @@ public class PlaybackActivity extends AppCompatActivity {
                         recoverLivePlayback("源错误 " + kind);
                         return;
                     }
+                    // 【GPU特效运行时自适应】帧处理失败=特效管线与本GPU不兼容(BT.2020 PQ等)，
+                    // 这是根因层面的信号：永久标记该设备不支持特效并重建 player 走直通，
+                    // 而不是只在源层面绕。新旗舰(Adreno830)实测不触发此分支，正常开特效。
+                    if (ec.contains("VIDEO_FRAME_PROCESSING")
+                            && !QualitySettings.gpuEffectUnsupported(PlaybackActivity.this)) {
+                        QualitySettings.markGpuEffectUnsupported(PlaybackActivity.this);
+                        Api.debug("GPU effects unsupported detected -> switch to direct render permanently");
+                        Toast.makeText(PlaybackActivity.this, "已适配本机GPU：关闭画质增强以保证流畅", Toast.LENGTH_SHORT).show();
+                        // 重建 player（LoadControl/renderers 需重新应用直通），重播当前源
+                        replayWithDirectRender();
+                        return;
+                    }
                     // 智能档：4K源本机不兼容(帧处理/解码失败)时，回退普通源一次。
                     boolean incompatible = ec.contains("VIDEO_FRAME_PROCESSING")
                             || ec.contains("DECODING") || ec.contains("FORMAT");
@@ -3484,6 +3496,28 @@ public class PlaybackActivity extends AppCompatActivity {
             fallbackToPlayableChannel();
         }
         return true;
+    }
+
+    /** GPU特效不兼容后：释放旧player(连带特效管线)，重建走直通并重播当前源。 */
+    private void replayWithDirectRender() {
+        String replayUrl = currentUrl;
+        // 释放旧的 qualityCtrl 与 player，确保特效管线被彻底卸载
+        try { if (qualityCtrl != null) { qualityCtrl.release(); qualityCtrl = null; } } catch (Exception ignore) {}
+        try { if (player != null) { player.stop(); player.release(); player = null; } } catch (Exception ignore) {}
+        if (view != null) view.setPlayer(null);
+        vodRetry = 0;
+        final String url = replayUrl;
+        ui.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            // 直播用 initPlayer(url)；点播走 prepare(nid) 本地建选集
+            if (isLive) {
+                initPlayer(url, "直播");
+            } else if (url != null) {
+                prepare(url);
+            } else {
+                nextEpisode();
+            }
+        }, 400);
     }
 
     private void nextEpisode() {
